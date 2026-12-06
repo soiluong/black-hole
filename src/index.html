@@ -25,7 +25,8 @@ canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;object-fit:
 <div id="h" class="t">W A S D  fly      E / Q  up / down      Shift  faster
 drag  orbit the hole      scroll  closer / further
 click  mouse look (Esc to release)
-1–5  viewpoints   T  tour   P  pause   L  labels   C  colours   H  hide</div>
+1–5  viewpoints   T  tour   P  pause   L  labels   C  colours   H  hide
+G  quality: <span id="gq">auto</span></div>
 <div id="b" class="t"><button id="bv">view</button><button id="bl">labels</button></div>
 <div id="p" class="t"></div>
 <div id="e" class="t"></div>
@@ -995,11 +996,11 @@ function size() {
 
 /* ------------------------------------------------------------------ state */
 // Every number that changes per frame lives in this array, so a frame allocates nothing.
-const S = new Float64Array(48);
+const S = new Float64Array(52);
 const PX = 0, PY = 1, PZ = 2, YAW = 3, PIT = 4, VX = 5, VY = 6, VZ = 7, TSIM = 8, LAST = 9, AUTO = 10, OAZ = 11, OEL = 12,
   PAUSE = 13, LABEL = 14, LUTU = 15, LOCK = 16, DRAG = 17, MOVED = 18, LX = 19, LY = 20, PINCH = 21, FRAME = 22, EXPO = 23,
   T0X = 24, T0Y = 25, T1X = 26, T1Y = 27, T0 = 28, T1 = 29, VIEW = 30, BLOOM = 31, ZOOM = 32,
-  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44, WS = 45, GT0 = 46, GMS = 47;
+  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44, WS = 45, GT0 = 46, GMS = 47, QUAL = 48, BL0 = 49, QMAX = 50;
 const keys = new Uint8Array(8);
 const KM = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2, KeyD: 3, ArrowRight: 3, KeyE: 4, Space: 4, KeyQ: 5, ShiftLeft: 6, ShiftRight: 6 };
 S[EXPO] = +Q.get('exp') || 1; S[BLOOM] = Q.has('bloom') ? +Q.get('bloom') : .06; S[PAL] = +(Q.get('palette') === 'warm'); S[AUTO] = 1; S[T0] = S[T1] = -1; S[LUTU] = -1; S[RSC] = +Q.get('scale') || 1; S[HOLD] = 480;
@@ -1135,10 +1136,10 @@ function render() {
     p = enc.beginComputePass(); p.setPipeline(lutPipe); p.setBindGroup(0, lutBG); p.dispatchWorkgroups(16); p.end();
   }
   p = enc.beginRenderPass(sceneRP); p.setViewport(0, 0, vw, vh, 0, 1); p.setScissorRect(0, 0, vw, vh); p.setPipeline(KERR ? kerrPipe : scenePipe); p.setBindGroup(0, sceneBG); p.draw(3); p.end();
-  for (let i = 0; i < LV; i++) {
+  if (S[BLOOM]) for (let i = 0; i < LV; i++) {
     p = enc.beginRenderPass(downRP[i]); p.setPipeline(i ? downPipe : down0Pipe); p.setBindGroup(0, downBG[i]); p.draw(3); p.end();
   }
-  for (let i = LV - 2; i >= 0; i--) {
+  if (S[BLOOM]) for (let i = LV - 2; i >= 0; i--) {
     p = enc.beginRenderPass(upRP[i]); p.setPipeline(upPipe); p.setBindGroup(0, upBG[i]); p.draw(3); p.end();
   }
   finalRP.colorAttachments[0].view = ctx.getCurrentTexture().createView();
@@ -1151,7 +1152,7 @@ function render() {
   }
   // GPU time without timestamp queries: a 4-byte copy rides behind every sixth frame, and the time until it
   // can be read back is how long the GPU took over the frame
-  const gp = !FIXED && !gpBusy && S[FRAME] % 6 == 0;
+  const gp = !FIXED && S[QUAL] != 1 && !gpBusy && S[FRAME] % 6 == 0;
   if (gp) enc.copyBufferToBuffer(gpSrc, 0, gpDst, 0, 4);
   subs[0] = enc.finish();
   dev.queue.submit(subs);
@@ -1185,11 +1186,19 @@ const gpDone = () => {
   if (ms > 150 || !S[RI]) return;
   gpOK = 1;
   S[GMS] = S[GMS] ? S[GMS] * .7 + ms * .3 : ms;
-  const want = Math.max(.5, Math.min(1, Math.floor(S[RSC] * Math.sqrt(S[RI] * .9 / S[GMS]) * 20) / 20));
+  const want = Math.max(.5, Math.min(S[QMAX], Math.floor(S[RSC] * Math.sqrt(S[RI] * .9 / S[GMS]) * 20) / 20));
   if (want < S[RSC] - .01 || want > S[RSC] + .09) { S[RSC] = want; S[GMS] = 0 }
 };
+// G cycles the quality setting: auto (the governor picks the size), full (always full size, whatever the
+// frame rate) and low (no glow, at most 70% size)
+const QN = ['auto', 'full', 'low'];
+const quality = q => {
+  S[QUAL] = q; S[BLOOM] = q == 2 ? 0 : S[BL0]; S[QMAX] = q == 2 ? .7 : 1; S[GMS] = 0;
+  if (!FIXED) S[RSC] = q == 1 ? 1 : Math.min(S[RSC], S[QMAX]);
+  $('gq').textContent = QN[q];
+};
 function govern(ms) {
-  if (FIXED) return;
+  if (FIXED || S[QUAL] == 1) return;
   if (ms > 100 || ms <= 0) { S[WN] = -30; return }
   if (S[WN] < 0) { S[WN]++; S[WM] = S[C1] = S[C2] = S[WS] = 0; return }
   // Browsers round frame times (Safari to 1 ms), so the display's rate is read from how many frames
@@ -1205,7 +1214,7 @@ function govern(ms) {
     if (S[WN] > 0) S[WN] = 0;
     S[WM] = S[C1] = S[C2] = S[WS] = 0;
   }
-  if (!gpOK && S[RSC] < 1 && S[CLEAN] > S[HOLD]) { S[RSC] = Math.min(1, S[RSC] + .1); S[CLEAN] = 0; S[WN] = -20 }
+  if (!gpOK && S[RSC] < S[QMAX] && S[CLEAN] > S[HOLD]) { S[RSC] = Math.min(S[QMAX], S[RSC] + .1); S[CLEAN] = 0; S[WN] = -20 }
 }
 const stat = (a, n) => {
   const s = Array.from(a.subarray(0, n)).sort((x, y) => x - y);
@@ -1250,6 +1259,7 @@ addEventListener('keydown', e => {
   else if (c === 'KeyP') S[PAUSE] = +!S[PAUSE];
   else if (c === 'KeyL') labels();
   else if (c === 'KeyC') S[PAL] = +!S[PAL];
+  else if (c === 'KeyG') quality((S[QUAL] + 1) % 3);
   else if (c === 'KeyH') document.body.classList.toggle('q');
   else if (c === 'KeyF') fs();
 });
@@ -1299,6 +1309,7 @@ document.addEventListener('visibilitychange', () => { S[WN] = -60; S[RI] = 0 });
 size();
 view(+Q.get('view') ? +Q.get('view') - 1 : 0);
 if (Q.has('label')) labels();
+S[BL0] = S[BLOOM]; quality(Math.max(0, QN.indexOf(Q.get('quality'))));
 if (KERR) $('kc').textContent = 'spin ' + SPIN + ' of the maximum: the shadow is flattened on the side turning toward you;\n   the singularity of a spinning hole is a ring ' + (2 * KA).toFixed(2) + ' rₛ across, not a point';
 if (PERF) { document.body.classList.add('q'); rec = 1; warm = 240; setTimeout(() => { if (performance.memory) heap0 = performance.memory.usedJSHeapSize }, 2500) }
 if (DBG) self.BH = { S, UB, dev, render, tick, view, bench, size, orbit, dolly, aim, labels, info: () => ({ W, H, LV, FMT, feats: [...ad.features], dpr: devicePixelRatio }) };

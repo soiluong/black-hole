@@ -19,6 +19,7 @@ See [Accuracy](#accuracy) for what is and is not physical, the numerical checks,
 | `?spin=0.5` | Spin from 0 to 0.998 (default 0.9). Above about 0.95 most of the disk dims, because its brightness is scaled to an ever sharper peak at the inner edge |
 | `?palette=warm` | Warm disk colours: white through orange to deep red at the rim. Not physical; the default keeps the true slow white-to-pale-orange change. `C` toggles it live |
 | `?fast` | Non-rotating version using a per-frame lookup table (phones use it by default) |
+| `?quality=low` | Quality setting: `auto` (default; draws at the largest size that holds the display's frame rate), `full` (always full size) or `low` (no glow, at most 70% size). `G` cycles it live |
 | `?perf=1` | On-screen timing report after about 12 seconds |
 
 ## Controls
@@ -26,7 +27,7 @@ See [Accuracy](#accuracy) for what is and is not physical, the numerical checks,
 - `W A S D` fly, `E`/`Q` up/down, `Shift` faster
 - Drag to orbit the hole, scroll to move closer or further
 - Click for mouse look, `Esc` to release
-- `1`–`5` viewpoints, `T` tour, `P` pause, `L` labels, `C` disk colours, `H` hide text, `F` fullscreen
+- `1`–`5` viewpoints, `T` tour, `P` pause, `L` labels, `C` disk colours, `G` quality, `H` hide text, `F` fullscreen
 - Touch: one finger orbits, pinch zooms
 
 ## Building
