@@ -399,7 +399,11 @@ fn cumE(r: f32) -> f32 { let x = clamp(r, 3., 13.); return (-13.5 / (x * x) + 18
 // winds up and nothing needs resetting.
 // th = azimuth, lr = log r, dth / dlr = their screen derivatives.
 const VLR = .02; // inward drift, in log-radius per second
-fn lanes(th: f32, lr: f32, dth: vec2f, dlr: vec2f, N: f32, m: f32, p: f32) -> f32 {
+fn lanes(th: f32, lr: f32, dth: vec2f, dlr: vec2f, N: f32, m: f32, p: f32, k: f32) -> f32 {
+  // lanes thinner than a pixel fade to their average
+  let fp = k * length(dlr * N - dth * (p / TAU));
+  let vis = smoothstep(0., 1., .5 / (fp + 1e-6) - .2);
+  if (vis <= 0.) { return .5; }
   let w = th * p / TAU;
   let D = u.time * (VLR * N);
   let L = lr * N - w + D - .5;
@@ -416,9 +420,7 @@ fn lanes(th: f32, lr: f32, dth: vec2f, dlr: vec2f, N: f32, m: f32, p: f32) -> f3
     let v = textureSampleGrad(noi, sA, vec2f(a * g, h.y), vec2f(dth.x * g, 0.), vec2f(dth.y * g, 0.)).z;
     acc += (.6 + .8 * h.z) * clamp(v * 1.7 - .35, 0., 1.) * select(1. - t, t, i == 1);
   }
-  // lanes thinner than a pixel fade to their average
-  let fp = length(dlr * N - dth * (p / TAU));
-  return mix(.5, acc, smoothstep(0., 1., .5 / (fp + 1e-6) - .2));
+  return mix(.5, acc, vis);
 }
 // Thin, opaque disk in the equatorial plane. q = crossing point (local x, y), gx/gy = its screen derivatives,
 // r = Boyer-Lindquist radius, lz = the photon's angular momentum, es = energy scale at the camera.
@@ -443,14 +445,17 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
     let dtx = (q.y * gx.x - q.x * gx.y) * iq; let dty = (q.y * gy.x - q.x * gy.y) * iq;
     let lr = log(r);
     let dth = vec2f(dtx, dty); let dlr = vec2f(drx, dry) / r;
-    let s1 = lanes(th, lr, dth, dlr, 12., 2., 3.); let s2 = lanes(th, lr, dth, dlr, 46., 5., 9.); let s3 = lanes(th, lr, dth, dlr, 150., 11., 29.);
-    let nn = vec3f(s1 * .3 + s2 * .36 + s3 * .34, s1, s2);
-    let edge = 1. - smoothstep(ROUT * .5, ROUT, r + (nn.y - .5));
+    let s1 = lanes(th, lr, dth, dlr, 12., 2., 3., 1.); let s2 = lanes(th, lr, dth, dlr, 46., 5., 9., 1.); let s3 = lanes(th, lr, dth, dlr, 150., 11., 29., 1.);
+    // two finer sets appear only when the camera is close enough to resolve them well (they cost about a
+    // millisecond a frame where they show)
+    let s4 = lanes(th, lr, dth, dlr, 480., 23., 61., 2.5); let s5 = lanes(th, lr, dth, dlr, 1500., 47., 127., 2.5);
+    let nn = vec3f(s1 * .26 + s2 * .3 + s3 * .26 + s4 * .12 + s5 * .06, s1, s2);
+    let edge = 1. - smoothstep(8.5, ROUT, r + (nn.y - .5));
     let arm = .5 + .5 * cos(2. * (th + u.misc2.x) - 5. * lr);
     let dens = clamp(nn.x * 1.95 - .475 + (arm - .5) * .2, 0., 1.);
     hot = dens;
     em = fx * edge * (.65 + .7 * dens) * (.85 + .3 * nn.y);
-    al = clamp(edge * 1.6, 0., 1.) * smoothstep(rin, rin * 1.03, r);
+    al = edge * edge * smoothstep(rin, rin * 1.03, r);
   }
   if (fl > 0.) {
     let k = 3. / rin; let lo = (r - .5 * wr) * k; let hi = (r + .5 * wr) * k; let w2 = clamp(hi - lo, 1e-3, 24.);
@@ -472,8 +477,8 @@ fn ring(r: f32, lz: f32, es: f32) -> vec4f {
   let ut = inverseSqrt(max(1. - om * om * (rc * rc + a * a) - (1. - a * om) * (1. - a * om) / rc, 1e-3));
   let g = es / (ut * (1. - om * lz));
   let fx = ptf(r);
-  let edge = 1. - smoothstep(ROUT * .5, ROUT, r);
-  let al = clamp(edge * 1.6, 0., 1.) * smoothstep(rin, rin * 1.03, r);
+  let edge = 1. - smoothstep(8.5, ROUT, r);
+  let al = edge * edge * smoothstep(rin, rin * 1.03, r);
   let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * g;
   return vec4f(min(bb(T) * fx * edge * g * g * g * g * 1.8 * al, vec3f(1.5)) * smoothstep(1500., 2600., T), al);
 }
@@ -559,9 +564,9 @@ fn march(ndc: vec2f) -> Mr {
       let dv = x1 - x0; let dd = dot(dv.xy, dv.xy);
       let t = -dot(x0.xy, dv.xy) / max(dd, 1e-9);
       let c = x0 + clamp(t, 0., 1.) * dv; let cm = x0 + t * dv;
-      let rr = length(c); let R = rr * min(.035 + .019 * rr, .16);
+      let rr = length(c); let R = rr * min(.035 + .019 * rr, .16) + .16 * exp(-.5 * rr);
       let d2 = dot(cm.xy, cm.xy) / (R * R);
-      if (dot(c.xy, c.xy) < 6. * R * R && rr > 1.2) {
+      if (dot(c.xy, c.xy) < 6. * R * R && rr > .75) {
         let ln = length(dv); let sa = sqrt(dd) / ln;
         let k = sa / R; let wI = select(ln * exp(d2 - dot(x0.xy + .5 * dv.xy, x0.xy + .5 * dv.xy) / (R * R)), .8862 / k * (erf((1. - t) * ln * k) - erf(-t * ln * k)), k * ln > 1e-3);
         // structure is read at two points along the chord through the jet, so it varies across it as well as along it
@@ -570,8 +575,8 @@ fn march(ndc: vec2f) -> Mr {
         let aa = atan2(ca.x, ca.y) / TAU; let ab = atan2(cb.x, cb.y) / TAU;
         let fil = .5 * (textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, aa * 3. + lr * 2.6 * sg), 2.).y + textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, ab * 3. + lr * 2.6 * sg), 2.).y);
         let kn = textureSampleLevel(noi, sA, vec2f(.37 + .2 * sg, lr * 1.2 - u.ph2.w), 5.).z;
-        let f = smoothstep(1.2, 3.5, rr) * pow(3. / rr, 1.5) * exp(-rr / 7.);
-        let e = wI * f / R * (.85 + .3 * smoothstep(.25, .75, kn)) * (exp(-d2) * (.4 + .25 * fil) * .22 + 3.2 * exp(-d2 * 9.));
+        let f = smoothstep(.75, 3.5, rr) * pow(3. / rr, 1.5) * exp(-rr / 7.);
+        let e = wI * f / R * (.85 + .3 * smoothstep(.25, .75, kn)) * (exp(-d2) * (.4 + .25 * fil) * .22 + 3.2 * smoothstep(.75, 3., rr) * exp(-d2 * 9.));
         // only the jet's direct and first lensed images are kept: paths that have turned more than about one
         // and a half times round the hole would add images far thinner than a pixel
         let jc = e * .5 * mix(vec3f(.16, .36, 1.), vec3f(.75, .9, 1.), exp(-d2 * 9.)) * (1. - smoothstep(4.7, 6.3, f32(i) * h * length(m)));
@@ -591,7 +596,7 @@ fn march(ndc: vec2f) -> Mr {
           let q = sqrt(rq * rq + a2) * normalize(rz(h3(n, h * m, n1, h * m1, tc).xy, hm(ps, h * dp1, ps1, h * dpe, tc)));
           if (nh == 0) { hq0 = q; hr0 = rq; } else { hq1 = q; hr1 = min(rq, RB); }
           nh++;
-          if (rq > u.ksR.w * 1.05 && rq < 9.) { st = 3; }
+          if (rq > u.ksR.w * 1.05 && rq < 8.) { st = 3; }
         }
       }
       if (ou && st == 0) { let ne = h3(n, h * m, n1, h * m1, te); vd = vec3f(rz(ne.xy, hm(ps, h * dp1, ps1, h * dpe, te)), ne.z); st = 1; }

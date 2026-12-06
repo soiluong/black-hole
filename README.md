@@ -92,9 +92,9 @@ Work in progress. Measured on an M4 Pro at 3456×2234 in Safari on the built-in 
 
 | | Average | 99th percentile | Max |
 |---|---|---|---|
-| GPU time a frame, full resolution, opening view | 6.3 ms | 7.4 ms | 7.7 ms |
-| Frame time, same run | 8.34 ms | 11 ms | 20 ms |
+| GPU time a frame, full resolution, opening view | 6.3 ms | 7.3 ms | 7.6 ms |
+| Frame time, same run | 8.34 ms | 9 ms | 24 ms |
 
-The page measures the GPU's time and draws at the largest size that fits 90% of the display's interval; left to itself it settles at 95 to 100% resolution at 120 Hz in the five preset views. It has not been timed on other hardware. That measurement creates one promise every sixth frame, so the page is not strictly free of per-frame allocation.
+The page measures the GPU's time and draws at the largest size that fits 90% of the display's interval; left to itself it settles at 95% resolution at 120 Hz in the preset views. It has not been timed on other hardware. That measurement creates one promise every sixth frame, so the page is not strictly free of per-frame allocation.
 
 Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.
