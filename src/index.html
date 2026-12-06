@@ -379,25 +379,6 @@ const KERR_SRC = COMMON + STARS + DLIB + /*wgsl*/`
 @group(0) @binding(6) var sA: sampler;
 const ROUT = 15.;
 const TS = 5.;
-struct D { dx: vec3f, dp: vec3f, r: f32 }
-// Hamilton's equations for a photon with p_t = -1:  H = (-1 + p.p - f (1 + l.p)^2) / 2,
-// from the inverse metric g^ab = eta^ab - f l^a l^b (Visser 2007). r is the Boyer-Lindquist radius.
-fn deriv(x: vec3f, p: vec3f, a: f32) -> D {
-  let a2 = a * a; let z2 = x.z * x.z;
-  let b = dot(x, x) - a2;
-  let Dq = sqrt(b * b + 4. * a2 * z2);
-  let r2 = .5 * (b + Dq); let r = sqrt(r2);
-  let S = r2 + a2;
-  let l = vec3f((r * x.x + a * x.y) / S, (r * x.y - a * x.x) / S, x.z / r);
-  let den = r2 * r2 + a2 * z2;
-  let f = r2 * r / den;
-  let gr = vec3f(x.x * r, x.y * r, x.z * S / r) / Dq;
-  let gf = (r2 * (3. * a2 * z2 - r2 * r2) / (den * den)) * gr - vec3f(0., 0., 2. * a2 * x.z * r2 * r / (den * den));
-  let L = 1. + dot(l, p);
-  let c = (p.x * x.x + p.y * x.y) / S - 2. * r * (p.x * (r * x.x + a * x.y) + p.y * (r * x.y - a * x.x)) / (S * S) - p.z * x.z / r2;
-  let gl = c * gr + vec3f((r * p.x - a * p.y) / S, (a * p.x + r * p.y) / S, p.z / r);
-  return D(p - f * L * l, .5 * gf * L * L + f * L * gl, r);
-}
 // Time-averaged flux from a thin relativistic disk, F = Mdot f / (4 pi r), normalised to its peak.
 // Page & Thorne (1974), ApJ 191, 499 (their eq. 15n); written out in Li (2002), Phys. Rev. D 65, 084047, appendix A.
 // kp0 = (x0, x1, x2, x3), kp1 = (c1, c2, c3, 1 / peak); x = sqrt(r / M), and M = 1/2 here.
@@ -504,86 +485,127 @@ fn ring(r: f32, lz: f32, es: f32) -> vec4f {
 // photon orbit), so G over its screen gradient is the distance to that edge in pixels.
 const RB = 30.;
 struct Mr { nh: i32, st: i32, q0: vec2f, q1: vec2f, r0: f32, r1: f32, lz: f32, G: f32, j0: vec3f, j1: vec3f, j2: vec3f, vd: vec3f, es: f32 }
+// Light paths. The Kerr geodesic equations separate (Carter 1968): with u = 1/r and Mino's parameter, the
+// radius obeys u'' = U'(u)/2 with U = (1 + c1 u^2)^2 - (1 - u + a^2 u^2) K u^2, c1 = a^2 - a lz, K = Q + (lz - a)^2,
+// and the direction n = (sin th cos ph, sin th sin ph, cos th) obeys n'' = -(Q + lz^2 + 2 a^2 n_z^2) n + a^2 n_z z,
+// which has no trouble at the poles. Frame dragging adds a turn psi about the axis, psi' = -a u (1 - a lz u) /
+// (1 - u + a^2 u^2). Both right-hand sides are polynomials, the constants of motion are exact by construction,
+// and a path takes about a dozen steps. Angles are Boyer-Lindquist.
+fn hm(y0: f32, d0: f32, y1: f32, d1: f32, t: f32) -> f32 { let t2 = t * t; let t3 = t2 * t; return (2. * t3 - 3. * t2 + 1.) * y0 + (t3 - 2. * t2 + t) * d0 + (3. * t2 - 2. * t3) * y1 + (t3 - t2) * d1; }
+fn hd(y0: f32, d0: f32, y1: f32, d1: f32, t: f32) -> f32 { let t2 = t * t; return (6. * t2 - 6. * t) * (y0 - y1) + (3. * t2 - 4. * t + 1.) * d0 + (3. * t2 - 2. * t) * d1; }
+fn hroot(y0: f32, d0: f32, y1: f32, d1: f32) -> f32 {
+  var t = y0 / (y0 - y1);
+  t -= hm(y0, d0, y1, d1, t) / hd(y0, d0, y1, d1, t);
+  t -= hm(y0, d0, y1, d1, t) / hd(y0, d0, y1, d1, t);
+  return clamp(t, 0., 1.);
+}
+fn h3(y0: vec3f, d0: vec3f, y1: vec3f, d1: vec3f, t: f32) -> vec3f { let t2 = t * t; let t3 = t2 * t; return (2. * t3 - 3. * t2 + 1.) * y0 + (t3 - 2. * t2 + t) * d0 + (3. * t2 - 2. * t3) * y1 + (t3 - t2) * d1; }
+fn rz(v: vec2f, ps: f32) -> vec2f { let c = cos(ps); let sn = sin(ps); return vec2f(v.x * c - v.y * sn, v.x * sn + v.y * c); }
 fn march(ndc: vec2f) -> Mr {
-  let a = u.ksF.w; let rh = u.ksU.w;
+  let a = u.ksF.w; let rh = u.ksU.w; let a2 = a * a;
   let tx = ndc.x * length(u.camR); let ty = ndc.y * length(u.camU);
-  let n = inverseSqrt(1. + tx * tx + ty * ty);
-  // photon momentum at the camera, in the frame of an observer hovering there
-  let pt0 = u.ks0.x - (u.ks0.y + ndc.x * u.ks0.z + ndc.y * u.ks0.w) * n;
-  let pv = -(u.ksF.xyz + ndc.x * u.ksR.xyz + ndc.y * u.ksU.xyz) * n;
+  let nq = inverseSqrt(1. + tx * tx + ty * ty);
+  // photon momentum at the camera (Kerr-Schild components), in the frame of an observer hovering there
+  let pt0 = u.ks0.x - (u.ks0.y + ndc.x * u.ks0.z + ndc.y * u.ks0.w) * nq;
+  let pv = -(u.ksF.xyz + ndc.x * u.ksR.xyz + ndc.y * u.ksU.xyz) * nq;
   let Lc = pt0 + dot(u.ksL.xyz, pv);
   let es = 1. / (pt0 - u.ksL.w * Lc);
-  var p = (pv + u.ksL.w * Lc * u.ksL.xyz) * es;
-  var x = u.camPos.zxy;
-  let resc = max(1.15 * length(x), 40.);
-  // conserved along the path: angular momentum about the spin axis and Carter's constant
-  let lz = x.x * p.y - x.y * p.x;
-  let rc0 = kr(x, a); let ct = x.z / rc0; let s2 = max(1. - ct * ct, 1e-6);
-  let pth = ct * inverseSqrt(s2) * dot(x.xy, p.xy) - rc0 * sqrt(s2) * p.z;
-  let K = pth * pth + ct * ct * (lz * lz / s2 - a * a) + (lz - a) * (lz - a);
-  let c1 = a * a - a * lz;
+  let p = (pv + u.ksL.w * Lc * u.ksL.xyz) * es;
+  let x = u.camPos.zxy;
+  // constants of the motion: angular momentum about the spin axis, Carter's constant
+  let rc0 = kr(x, a); let mu = x.z / rc0; let sn = sqrt(max(1. - mu * mu, 0.)); let Sg = rc0 * rc0 + a2;
+  var cc = vec2f(rc0, a); // (r + i a) e^(i phi), phi the Kerr-Schild azimuth
+  if (sn > 1e-4) { cc = x.xy / sn; }
+  let pth = mu * dot(p.xy, cc) - p.z * rc0 * sn; let ls = cc.x * p.y - cc.y * p.x; let lz = ls * sn;
+  let K = pth * pth + mu * mu * (ls * ls - a2) + (lz - a) * (lz - a);
+  let c1 = a2 - a * lz;
   // outermost minimum of R: Newton from beyond the largest root of R'
   var rm = 2. * max(sqrt(abs(c1 - .5 * K)), pow(.125 * abs(K), .3333)) + .1;
   for (var i = 0; i < 7; i++) { rm -= (4. * rm * (rm * rm + c1) - (2. * rm - 1.) * K) / max(12. * rm * rm + 4. * c1 - 2. * K, 1e-3); }
   rm = max(rm, rh);
-  let G = (rm * rm + c1) * (rm * rm + c1) - (rm * rm - rm + a * a) * K;
+  let G = (rm * rm + c1) * (rm * rm + c1) - (rm * rm - rm + a2) * K;
+  // starting state. Radial direction from the Kerr-Schild velocity p - f (1 + l.p) l; the Boyer-Lindquist
+  // azimuth is the Kerr-Schild one less a (r+ - r-)^-1 ln((r - r+) / (r - r-)).
+  let vk = p - u.ksL.w * (1. + dot(u.ksL.xyz, p)) * u.ksL.xyz;
+  let u0 = 1. / rc0;
+  let U0 = (1. + c1 * u0 * u0) * (1. + c1 * u0 * u0) - (1. - u0 + a2 * u0 * u0) * K * u0 * u0;
+  let rmi = 1. - rh;
+  let eb = rz(vec2f(cc.x * rc0 + a * cc.y, cc.y * rc0 - a * cc.x) / Sg, -a / max(rh - rmi, 1e-4) * log((rc0 - rh) / (rc0 - rmi)));
+  var uu = u0; var vv = sign(dot(x * vec3f(rc0, rc0, Sg / rc0), vk)) * sqrt(max(U0, 0.));
+  var n = vec3f(sn * eb, mu); var m = vec3f(-(pth * mu * eb.x - ls * eb.y), -(pth * mu * eb.y + ls * eb.x), pth * sn); var ps = 0.;
+  let q1 = 2. * c1 - K; let q2 = 1.5 * K; let q3 = 2. * (c1 * c1 - a2 * K); let alz = a * lz;
+  let lam = K + 2. * alz - a2; // Q + lz^2 = |n'|^2 - a^2 n_z^2
+  let h = .3 * inverseSqrt(K + 2.); let uh = 1. / (rh + .05);
   var hq0 = vec2f(0.); var hq1 = vec2f(0.); var hr0 = 0.; var hr1 = RB;
   var nh = 0; var st = 0; // st: 0 flying, 1 escaped, 2 captured, 3 stopped at opaque disk
   var j0 = vec3f(0.); var j1 = vec3f(0.); var j2 = vec3f(0.);
-  var vd = vec3f(0.);
-  for (var i = 0; i < 120 && st == 0; i++) {
-    let k1 = deriv(x, p, a);
-    let h = -max(.03, (.2 + .3 * smoothstep(7., 22., k1.r)) * (k1.r - .9 * rh));
-    let k2 = deriv(x + .5 * h * k1.dx, p + .5 * h * k1.dp, a);
-    let k3 = deriv(x + .5 * h * k2.dx, p + .5 * h * k2.dp, a);
-    let k4 = deriv(x + h * k3.dx, p + h * k3.dp, a);
-    let x1 = x + h / 6. * (k1.dx + 2. * k2.dx + 2. * k3.dx + k4.dx);
-    let p1 = p + h / 6. * (k1.dp + 2. * k2.dp + 2. * k3.dp + k4.dp);
-    vd = -k1.dx;
-    // jet: glow summed where this stretch of the path passes the spin axis
-    let dv = x1 - x; let dd = dot(dv.xy, dv.xy);
-    let t = -dot(x.xy, dv.xy) / max(dd, 1e-9);
-    let c = x + clamp(t, 0., 1.) * dv; let cm = x + t * dv;
-    let rr = length(c); let R = rr * min(.035 + .019 * rr, .16);
-    let d2 = dot(cm.xy, cm.xy) / (R * R);
-    if (dot(c.xy, c.xy) < 6. * R * R && rr > 1.2) {
-      let ln = length(dv); let sa = sqrt(dd) / ln;
-      let k = sa / R; let wI = select(ln * exp(d2 - dot(x.xy + .5 * dv.xy, x.xy + .5 * dv.xy) / (R * R)), .8862 / k * (erf((1. - t) * ln * k) - erf(-t * ln * k)), k * ln > 1e-3);
-      // structure is read at two points along the chord through the jet, so it varies across it as well as along it
-      let lr = log(rr); let sg = sign(c.z); let off = dv * (.6 * R / max(sqrt(dd), 1e-4));
-      let ca = c - off; let cb = c + off;
-      let aa = atan2(ca.x, ca.y) / TAU; let ab = atan2(cb.x, cb.y) / TAU;
-      let fil = .5 * (textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, aa * 3. + lr * 2.6 * sg), 2.).y + textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, ab * 3. + lr * 2.6 * sg), 2.).y);
-      let kn = textureSampleLevel(noi, sA, vec2f(.37 + .2 * sg, lr * 1.2 - u.ph2.w), 5.).z;
-      let f = smoothstep(1.2, 3.5, rr) * pow(3. / rr, 1.5) * exp(-rr / 7.);
-      let e = wI * f / R * (.85 + .3 * smoothstep(.25, .75, kn)) * (exp(-d2) * (.4 + .25 * fil) * .22 + 3.2 * exp(-d2 * 9.));
-      let jc = e * .5 * mix(vec3f(.16, .36, 1.), vec3f(.75, .9, 1.), exp(-d2 * 9.));
-      if (nh == 0) { j0 += jc; } else if (nh == 1) { j1 += jc; } else { j2 += jc; }
-    }
-    // disk: the path crosses the equatorial plane
-    if (x.z * x1.z < 0. && nh < 2) {
-      let hs = h * x.z / (x.z - x1.z);
-      let m2 = deriv(x + .5 * hs * k1.dx, p + .5 * hs * k1.dp, a);
-      let m3 = deriv(x + .5 * hs * m2.dx, p + .5 * hs * m2.dp, a);
-      let m4 = deriv(x + hs * m3.dx, p + hs * m3.dp, a);
-      let q = (x + hs / 6. * (k1.dx + 2. * m2.dx + 2. * m3.dx + m4.dx)).xy;
-      let rq = sqrt(max(dot(q, q) - a * a, 1e-4));
-      if (rq < ROUT * 2.5) {
-        if (nh == 0) { hq0 = q; hr0 = rq; } else { hq1 = q; hr1 = min(rq, RB); }
-        nh++;
-        if (rq > u.ksR.w * 1.05 && rq < 9.) { st = 3; }
+  var vd = vec3f(0., 0., 1.);
+  for (var i = 0; i < 64 && st == 0; i++) {
+    // one Nystrom step (fourth order, three evaluations): the accelerations depend on position only
+    let au = (q1 + (q2 + q3 * uu) * uu) * uu; let an = vec3f(0., 0., a2 * n.z) - (lam + 2. * a2 * n.z * n.z) * n;
+    let um = uu + .5 * h * vv + .125 * h * h * au; let nm = n + .5 * h * m + .125 * h * h * an;
+    let bu = (q1 + (q2 + q3 * um) * um) * um; let bn = vec3f(0., 0., a2 * nm.z) - (lam + 2. * a2 * nm.z * nm.z) * nm;
+    let ue = uu + h * vv + .5 * h * h * bu; let ne = n + h * m + .5 * h * h * bn;
+    let cu = (q1 + (q2 + q3 * ue) * ue) * ue; let cn = vec3f(0., 0., a2 * ne.z) - (lam + 2. * a2 * ne.z * ne.z) * ne;
+    let u1 = uu + h * vv + h * h / 6. * (au + 2. * bu); let v1 = vv + h / 6. * (au + 4. * bu + cu);
+    let n1 = n + h * m + h * h / 6. * (an + 2. * bn); let m1 = m + h / 6. * (an + 4. * bn + cn);
+    let dp1 = -a * uu * (1. - alz * uu) / (1. - uu + a2 * uu * uu); let dpm = -a * um * (1. - alz * um) / (1. - um + a2 * um * um); let dpe = -a * u1 * (1. - alz * u1) / (1. - u1 + a2 * u1 * u1);
+    let ps1 = ps + h / 6. * (dp1 + 4. * dpm + dpe);
+    // jet: glow summed where this stretch of the path passes the spin axis (skipped when both ends are far from it)
+    if (min(dot(n.xy, n.xy), dot(n1.xy, n1.xy)) < .45) {
+      let ra = 1. / uu; let rb = 1. / max(u1, .004);
+      let x0 = vec3f(sqrt(ra * ra + a2) * n.xy, ra * n.z); let x1 = vec3f(sqrt(rb * rb + a2) * n1.xy, rb * n1.z);
+      let dv = x1 - x0; let dd = dot(dv.xy, dv.xy);
+      let t = -dot(x0.xy, dv.xy) / max(dd, 1e-9);
+      let c = x0 + clamp(t, 0., 1.) * dv; let cm = x0 + t * dv;
+      let rr = length(c); let R = rr * min(.035 + .019 * rr, .16);
+      let d2 = dot(cm.xy, cm.xy) / (R * R);
+      if (dot(c.xy, c.xy) < 6. * R * R && rr > 1.2) {
+        let ln = length(dv); let sa = sqrt(dd) / ln;
+        let k = sa / R; let wI = select(ln * exp(d2 - dot(x0.xy + .5 * dv.xy, x0.xy + .5 * dv.xy) / (R * R)), .8862 / k * (erf((1. - t) * ln * k) - erf(-t * ln * k)), k * ln > 1e-3);
+        // structure is read at two points along the chord through the jet, so it varies across it as well as along it
+        let lr = log(rr); let sg = sign(c.z); let off = dv * (.6 * R / max(sqrt(dd), 1e-4));
+        let ca = c - off; let cb = c + off;
+        let aa = atan2(ca.x, ca.y) / TAU; let ab = atan2(cb.x, cb.y) / TAU;
+        let fil = .5 * (textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, aa * 3. + lr * 2.6 * sg), 2.).y + textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, ab * 3. + lr * 2.6 * sg), 2.).y);
+        let kn = textureSampleLevel(noi, sA, vec2f(.37 + .2 * sg, lr * 1.2 - u.ph2.w), 5.).z;
+        let f = smoothstep(1.2, 3.5, rr) * pow(3. / rr, 1.5) * exp(-rr / 7.);
+        let e = wI * f / R * (.85 + .3 * smoothstep(.25, .75, kn)) * (exp(-d2) * (.4 + .25 * fil) * .22 + 3.2 * exp(-d2 * 9.));
+        // only the jet's direct and first lensed images are kept: paths that have turned more than about one
+        // and a half times round the hole would add images far thinner than a pixel
+        let jc = e * .5 * mix(vec3f(.16, .36, 1.), vec3f(.75, .9, 1.), exp(-d2 * 9.)) * (1. - smoothstep(4.7, 6.3, f32(i) * h * length(m)));
+        if (nh == 0) { j0 += jc; } else if (nh == 1) { j1 += jc; } else { j2 += jc; }
       }
     }
-    x = x1; p = p1;
-    let rn = kr(x, a);
-    if (rn < rh + .05) { st = 2; } else if (rn > resc && rn > k1.r) { st = 1; }
+    // events inside the step are placed with the cubic through both ends (values and slopes)
+    let cx = n.z * n1.z < 0. && nh < 2; let ou = u1 <= 0.;
+    if (cx || ou) {
+      var te = 2.;
+      if (ou) { te = hroot(uu, h * vv, u1, h * v1); }
+      if (cx) {
+        // disk: the path crosses the equatorial plane
+        let tc = hroot(n.z, h * m.z, n1.z, h * m1.z);
+        let rq = 1. / hm(uu, h * vv, u1, h * v1, tc);
+        if (tc <= te && rq > 0. && rq < ROUT * 2.5) {
+          let q = sqrt(rq * rq + a2) * normalize(rz(h3(n, h * m, n1, h * m1, tc).xy, hm(ps, h * dp1, ps1, h * dpe, tc)));
+          if (nh == 0) { hq0 = q; hr0 = rq; } else { hq1 = q; hr1 = min(rq, RB); }
+          nh++;
+          if (rq > u.ksR.w * 1.05 && rq < 9.) { st = 3; }
+        }
+      }
+      if (ou && st == 0) { let ne = h3(n, h * m, n1, h * m1, te); vd = vec3f(rz(ne.xy, hm(ps, h * dp1, ps1, h * dpe, te)), ne.z); st = 1; }
+    }
+    uu = u1; vv = v1; n = normalize(n1); m = m1; ps = ps1;
+    if (st == 0 && uu > uh) { st = 2; }
   }
   if (nh < 2 && st != 1 && st != 3) { hr1 = rh; }
   return Mr(nh, st, hq0, hq1, hr0, hr1, lz, G, j0, j1, j2, vd, es);
 }
 @fragment fn fs(v: VO) -> @location(0) vec4f {
   let ndc = vec2f(v.uv.x * 2. - 1., 1. - v.uv.y * 2.);
-  let sx = dpdx(ndc); let sy = dpdy(ndc);
+  // one pixel in ndc, from the uniforms and not from dpdx: a derivative used only inside a branch may be
+  // evaluated there by the GPU's compiler, where neighbouring pixels have taken different paths
+  let sx = vec2f(u.misc.w / length(u.camR), 0.); let sy = vec2f(0., -u.misc.w / length(u.camU));
   let m = march(ndc);
   let dir = normalize(m.vd).yzx;
   let dirx = dpdx(dir); let diry = dpdy(dir);
@@ -923,7 +945,7 @@ const sceneBG = dev.createBindGroup({ layout: sceneBGL, entries: [
 const down0Pipe = fsPipe(postM, 'down0', 'rgba16float', texPL), downPipe = fsPipe(postM, 'down', 'rgba16float', texPL);
 const upPipe = fsPipe(postM, 'up', 'rgba16float', texPL, { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } });
 // spin is limited to 0.9: tools/verify.mjs shows the shadow edge going wrong above that with this step scheme
-const SPIN = Q.has('spin') ? Math.max(0, Math.min(.9, +Q.get('spin'))) : .9, KERR = !Q.has('fast') && !coarse;
+const SPIN = Q.has('spin') ? Math.max(0, Math.min(.998, +Q.get('spin'))) : .9, KERR = !Q.has('fast') && !coarse;
 const kerrPipe = KERR ? fsPipe(mod(KERR_SRC), 'fs', 'rgba16float', dev.createPipelineLayout({ bindGroupLayouts: [sceneBGL] })) : null;
 const finalBGL = dev.createBindGroupLayout({ entries: [
   { binding: 0, visibility: 2, buffer: {} }, { binding: 1, visibility: 2, texture: {} },
@@ -1176,7 +1198,7 @@ function govern(ms) {
   const late = S[RI] > 0 && ms > S[RI] * 1.5 + .6;
   S[WN]++; S[WS] += ms; if (late) { S[WM]++; S[CLEAN] = 0 } else S[CLEAN]++;
   if (S[WN] >= 90) {
-    const ri = KERR ? 16.67 : S[C1] > 18 ? 8.34 : S[C1] + S[C2] > 18 ? 11.12 : 16.67;
+    const ri = S[C1] > 18 ? 8.34 : S[C1] + S[C2] > 18 ? 11.12 : 16.67;
     if (!S[RI] || ri < S[RI]) S[RI] = ri;
     // too slow: many late frames, or every frame a little over the interval (which drops every few frames)
     else if (!gpOK && (S[WM] > 8 || S[WS] > 90 * S[RI] * 1.04) && S[RSC] > .5) { S[RSC] = Math.max(.5, S[RSC] - .1); S[HOLD] = Math.min(Math.max(S[HOLD] * 2, 1800), 14400); S[CLEAN] = 0; S[WN] = -20 }

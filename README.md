@@ -16,9 +16,9 @@ See [Accuracy](#accuracy) for what is and is not physical, the numerical checks,
 
 | URL | Effect |
 |---|---|
-| `?spin=0.5` | Spin from 0 to 0.9 |
+| `?spin=0.5` | Spin from 0 to 0.998 (default 0.9). Above about 0.95 most of the disk dims, because its brightness is scaled to an ever sharper peak at the inner edge |
 | `?palette=warm` | Warm disk colours: white through orange to deep red at the rim. Not physical; the default keeps the true slow white-to-pale-orange change. `C` toggles it live |
-| `?fast` | Non-rotating version using a per-frame lookup table (the 120 Hz path; phones use it by default) |
+| `?fast` | Non-rotating version using a per-frame lookup table (phones use it by default) |
 | `?perf=1` | On-screen timing report after about 12 seconds |
 
 ## Controls
@@ -39,28 +39,29 @@ See [Accuracy](#accuracy) for what is and is not physical, the numerical checks,
 
 What is computed from the physics:
 
-- **Light paths.** Photon motion in the Kerr metric, in Cartesian Kerr-Schild coordinates [2], integrated per pixel with a fourth-order Runge-Kutta step.
+- **Light paths.** Photon motion in the Kerr metric, integrated per pixel in the separated form found by Carter [15], with Mino's parameter [16]: the inverse radius and the direction each obey a second-order equation whose right-hand side is a polynomial, and the path's angular momentum and Carter constant are fixed numbers that cannot drift. Each step is a fourth-order Nyström step; a path takes about 11. The camera works in Cartesian Kerr-Schild coordinates [2].
 - **Horizon, innermost stable orbit, gas orbital speed.** Closed forms from [3].
 - **Disk brightness.** The relativistic thin-disk flux of Page & Thorne [7], written out as in [14].
 - **Red/blue shift.** Exact for gas on circular orbits, using the photon's conserved angular momentum; brightness scales as the fourth power of the shift.
 - **Camera.** An observer hovering at rest, with an orthonormal frame built in the curved space at the camera.
 
-What is not: the disk's temperature scale (shifted down so colour is visible; a real disk this close is far hotter), its streak texture and inward drift, the jet's brightness and structure, and the sky. The camera's own motion does not distort the view, only the first two images of the disk are traced, and light bending is cut off beyond 40 r_s.
+What is not: the disk's temperature scale (shifted down so colour is visible; a real disk this close is far hotter), its streak texture and inward drift, the jet's brightness and structure, and the sky. The camera's own motion does not distort the view, and only the first two images of the disk and of the jet are traced.
 
 The second image of the disk is the thin bright ring hugging the shadow. The shadow's edge is located exactly for every pixel from the light path's conserved angular momentum and Carter constant (the path's radial potential has a double root there [4]), and within 4 pixels of it the ring is integrated across the pixel instead of point-sampled, so it stays a continuous line however thin it gets.
 
 ### Checks
 
-`node tools/verify.mjs` runs three tests on a line-for-line JavaScript port of the shader's equations and step rule. It tests the mathematics and the step scheme, not the GPU code itself. Results (r_s = 1):
+`node tools/verify.mjs` runs three tests on a line-for-line JavaScript port of the shader's equations and step rule, with the state rounded to 32-bit floats as on the GPU. It tests the mathematics and the step scheme, not the GPU code itself. Results (r_s = 1):
 
 | Test | Result |
 |---|---|
-| Shadow outline against Bardeen's analytic curve [4], observer at 2000 r_s, spins 0.5, 0.7, 0.9 | Worst error 0.03 r_s (the shadow is about 5 r_s across); mean under 0.004 r_s |
-| Same, spin 0.2 | Worst error 0.07 r_s |
-| Same, spin 0.95 | Fails (worst error 0.9 r_s), which is why spin is limited to 0.9 |
-| Conserved quantities along 425 rays from the opening view, outside the disk's inner edge | Worst drift 1.6% in angular momentum, 0.5% in Carter's constant; energy constraint within 0.08. Same in 32-bit and 64-bit, so the error is from step size |
-| Zero spin against the Schwarzschild orbit equation [13], camera at 28.8 r_s | Sky direction off by 0.002° to 0.12° (a pixel is about 0.02° at 3456x2234); 0.0002° to 0.04° with steps 20 times finer |
-| Zero-spin shadow radius | 2.5992 r_s; exact value 2.5981 |
+| Shadow outline against Bardeen's analytic curve [4], observer at 2000 r_s, spins 0.7, 0.9, 0.95 | Worst error 0.016 r_s (the shadow is about 5 r_s across); mean under 0.003 r_s |
+| Same, spins 0.99 and 0.998 | Worst error 0.028 r_s |
+| Same, spins 0.5 and 0.2 | Worst error 0.028 and 0.073 r_s |
+| Against an independent integrator: Hamilton's equations in Cartesian Kerr-Schild coordinates [2] with fine steps. 441 rays from each of five viewpoints (edge-on, tilted, on the axis, far away), spins 0.5 and 0.9 | Every ray agrees on capture or escape. Sky direction: median error 0.002°, 95% within 0.009°, worst 0.04° (a pixel is about 0.02° at 3456x2234). Radius where a path meets the disk: within 0.15% |
+| Same, spin 0.998 | Sky direction as above, worst 0.14°; 21 of 441 rays disagree on capture, all close to the horizon, where the reference itself is least reliable |
+| Zero spin against the Schwarzschild orbit equation [13], camera at 28.8 r_s | Sky direction off by 0.002° to 0.010° |
+| Zero-spin shadow radius | 2.5974 r_s; exact value 2.5981 |
 
 ### References
 
@@ -81,6 +82,18 @@ Bibliographic details were checked against Crossref, arXiv, INSPIRE and Open Lib
 13. C. G. Darwin (1959). "The gravity field of a particle". *Proceedings of the Royal Society A* 249, 180–194. https://doi.org/10.1098/rspa.1959.0015 — photon orbits around a non-rotating hole.
 14. L.-X. Li (2002). "A Toy Model for the Magnetic Connection between a Black Hole and a Disk". *Physical Review D* 65, 084047, appendix A. https://arxiv.org/abs/astro-ph/0202361 — writes out the Page & Thorne flux function used here.
 
+15. B. Carter (1968). "Global Structure of the Kerr Family of Gravitational Fields". *Physical Review* 174, 1559–1571. https://doi.org/10.1103/PhysRev.174.1559 — the fourth constant of motion, which separates the equations.
+16. Y. Mino (2003). "Perturbative approach to an orbital evolution around a supermassive black hole". *Physical Review D* 67, 084027. https://doi.org/10.1103/PhysRevD.67.084027 — the time parameter that decouples the radial and polar motion.
+
 ## Status
 
-Work in progress. Measured on an M4 Pro at 3456×2234 in Safari: at full resolution the spinning version needs 12 to 22 ms of GPU time a frame depending on the view (most when close to the disk), against 16.7 ms for 60 frames a second. The page measures the GPU's time and draws at the largest size that fits: 85% in the opening view (GPU 12.2 ms average, 15.9 ms 99th percentile; frame time 13.4 ms average, 17 ms 99th percentile, 33 ms max), full size from above, about 80% close in. It has not been timed on other hardware. Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.
+Work in progress. Measured on an M4 Pro at 3456×2234 in Safari on the built-in 120 Hz display, spin 0.9:
+
+| | Average | 99th percentile | Max |
+|---|---|---|---|
+| GPU time a frame, full resolution, opening view | 6.3 ms | 7.4 ms | 7.7 ms |
+| Frame time, same run | 8.34 ms | 11 ms | 20 ms |
+
+The page measures the GPU's time and draws at the largest size that fits 90% of the display's interval; left to itself it settles at 95 to 100% resolution at 120 Hz in the five preset views. It has not been timed on other hardware. That measurement creates one promise every sixth frame, so the page is not strictly free of per-frame allocation.
+
+Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.

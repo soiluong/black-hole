@@ -1,10 +1,14 @@
 // Numerical checks of the light-path integrator used in src/index.html (the KERR shader).
-// This is a line-for-line port of the shader's `deriv` and its stepping rule to JavaScript, so it
-// tests the equations and the step scheme. It does not run the GPU code itself.
+// `trace` below is a line-for-line port of the shader's `march` to JavaScript, so it tests the equations
+// and the step scheme. It does not run the GPU code itself.
 //
 //   node tools/verify.mjs
 //
 // Units as in the shader: r_s = 1, so M = 1/2 and the spin parameter is a = a* / 2.
+//
+// The shader integrates the separated (Carter) form of the Kerr geodesic equations. As an independent
+// check, `reference` integrates Hamilton's equations in Cartesian Kerr-Schild coordinates, which share
+// nothing with the separated form but the metric, with small steps.
 
 const M = 0.5;
 const f32 = Math.fround;
@@ -70,39 +74,84 @@ function launch(T, tx, ty) {
   return pv.map((c, i) => (c + T.f * Lc * T.l[i]) * es);
 }
 
-// Trace one ray backwards with the shader's RK4 and step rule. `single` rounds the state to 32-bit
-// floats after every step, to mimic the GPU. `fine` shrinks the steps (reference solution).
-// innermost (prograde, equatorial) photon orbit: nothing that gets well inside it comes back out
-const rph = (a) => 2 * M * (1 + Math.cos(2 / 3 * Math.acos(-a / M)));
-const FAR = +process.env.FAR || 1e9, K = +process.env.K || 0.2, HMIN = +process.env.HMIN || 0.03, CAP = +process.env.CAP || 0;
-function trace(x0, p0, a, { single = false, fine = 1, track = null } = {}) {
-  const rh = M + Math.sqrt(M * M - a * a), resc = Math.max(1.15 * Math.hypot(...x0), 40), rcap = CAP ? rh + 0.4 * (rph(a) - rh) : rh + 0.05;
-  let x = x0.slice(), p = p0.slice(), vd = [0, 0, 0];
-  for (let i = 0; i < 120 * fine * 40; i++) {
+// reference: old Cartesian integrator, fine steps, to large radius, recording plane crossings
+function reference(x0, p0, a, fine = 30, rout = 4000) {
+  const rh = M + Math.sqrt(M * M - a * a);
+  let x = x0.slice(), p = p0.slice(); const cr = [];
+  for (let i = 0; i < 4e6; i++) {
     const k1 = deriv(x, p, a);
-    const sm = Math.min(1, Math.max(0, (k1.r - 7) / 15)), ss = sm * sm * (3 - 2 * sm);
-    const h = -Math.max(HMIN, (K + (0.5 - K) * ss) * (k1.r - 0.9 * rh)) / fine;
+    const h = -Math.max(0.03, 0.2 * (k1.r - 0.9 * rh)) / fine;
     const k2 = deriv(add(x, k1.dx, 0.5 * h), add(p, k1.dp, 0.5 * h), a);
-    if (k1.r > FAR && fine === 1) {
-      // far from the hole the path is nearly straight: the two-stage midpoint rule is enough
-      for (let j = 0; j < 3; j++) { x[j] += h * k2.dx[j]; p[j] += h * k2.dp[j]; if (single) { x[j] = f32(x[j]); p[j] = f32(p[j]); } }
-    } else {
-      const k3 = deriv(add(x, k2.dx, 0.5 * h), add(p, k2.dp, 0.5 * h), a);
-      const k4 = deriv(add(x, k3.dx, h), add(p, k3.dp, h), a);
-      for (let j = 0; j < 3; j++) {
-        x[j] += h / 6 * (k1.dx[j] + 2 * k2.dx[j] + 2 * k3.dx[j] + k4.dx[j]);
-        p[j] += h / 6 * (k1.dp[j] + 2 * k2.dp[j] + 2 * k3.dp[j] + k4.dp[j]);
-        if (single) { x[j] = f32(x[j]); p[j] = f32(p[j]); }
-      }
-    }
-    vd = k1.dx.map((c) => -c);
-    if (track) track(x, p);
+    const k3 = deriv(add(x, k2.dx, 0.5 * h), add(p, k2.dp, 0.5 * h), a);
+    const k4 = deriv(add(x, k3.dx, h), add(p, k3.dp, h), a);
+    const x1 = [0, 1, 2].map(j => x[j] + h / 6 * (k1.dx[j] + 2 * k2.dx[j] + 2 * k3.dx[j] + k4.dx[j]));
+    const p1 = [0, 1, 2].map(j => p[j] + h / 6 * (k1.dp[j] + 2 * k2.dp[j] + 2 * k3.dp[j] + k4.dp[j]));
+    if (x[2] * x1[2] < 0) { const t = x[2] / (x[2] - x1[2]); const q = [x[0] + t * (x1[0] - x[0]), x[1] + t * (x1[1] - x[1])]; cr.push({ q, r: Math.sqrt(Math.max(q[0] * q[0] + q[1] * q[1] - a * a, 1e-9)) }); }
+    x = x1; p = p1;
     const rn = kr(x, a);
-    if (rn < rcap) return { captured: true, x, p };
-    if (rn > resc && rn > k1.r) return { captured: false, dir: norm(vd), x, p };
-    if (i >= 120 * fine - 1 && fine === 1) return { captured: true, x, p, ranOut: true };
+    if (rn < rh + 0.05) return { captured: true, cr };
+    if (rn > rout) return { captured: false, dir: norm(k1.dx.map(c => -c)), cr };
   }
-  return { captured: true, x, p, ranOut: true };
+}
+
+// The shader's scheme: u = 1/r and the unit direction n in Mino time, one three-stage Nystrom step per
+// 0.3 / sqrt(K + 2), events placed with cubic Hermite interpolation. `single` rounds the state to 32-bit
+// floats after every step, to mimic the GPU.
+function trace(x, p, a, o = {}) {
+  const C = o.c || 0.3, single = o.single;
+  const F = single ? f32 : (v => v);
+  const rh = M + Math.sqrt(M * M - a * a), rm = M - Math.sqrt(M * M - a * a);
+  const d = deriv(x, p, a);
+  const r = d.r, mu = x[2] / r, s = Math.sqrt(Math.max(1 - mu * mu, 0));
+  const cx = s > 1e-4 ? x[0] / s : r, cy = s > 1e-4 ? x[1] / s : a;   // (r + i a) e^{i phi~}
+  const pth = mu * (p[0] * cx + p[1] * cy) - p[2] * r * s, ls = cx * p[1] - cy * p[0], lz = ls * s;
+  const Q = pth * pth + mu * mu * (ls * ls - a * a);
+  const K = Q + (lz - a) * (lz - a), c1 = a * a - a * lz;
+  const Sg = r * r + a * a;
+  const grv = x[0] * r * d.dx[0] + x[1] * r * d.dx[1] + x[2] * Sg / r * d.dx[2];
+  const u0 = 1 / r;
+  const v0 = Math.sign(grv) * Math.sqrt(Math.max((1 + c1 * u0 * u0) ** 2 - (1 - u0 + a * a * u0 * u0) * K * u0 * u0, 0));
+  // Boyer-Lindquist azimuth: phi = phi~ - g(r)
+  const g = a > 0 ? a / (rh - rm) * Math.log((r - rh) / (r - rm)) : 0;
+  let ex = (cx * r + a * cy) / Sg, ey = (cy * r - a * cx) / Sg;
+  { const cg = Math.cos(-g), sg = Math.sin(-g); [ex, ey] = [ex * cg - ey * sg, ex * sg + ey * cg]; }
+  const n0 = [s * ex, s * ey, mu];
+  const m0 = [-(pth * mu * ex - ls * ey), -(pth * mu * ey + ls * ex), pth * s];
+  const A2 = c1 * c1 - a * a * K;
+  const lam = Q + lz * lz;
+  // accelerations as functions of position only: [u'', n'' (3)], and psi'
+  const acc = (u, nx, ny, nz) => { const k = lam + 2 * a * a * nz * nz; return [(2 * c1 - K) * u + 1.5 * K * u * u + 2 * A2 * u * u * u, -k * nx, -k * ny, -k * nz + a * a * nz]; };
+  const dps = (u) => -a * u * (1 - a * lz * u) / (1 - u + a * a * u * u);
+  const f = (y) => { const q = acc(y[0], y[2], y[3], y[4]); return [y[1], q[0], y[5], y[6], y[7], q[1], q[2], q[3], dps(y[0])]; };
+  const h = C / Math.sqrt(K + 2), uh = 1 / (rh + 0.05);
+  const cr = []; let steps = 0;
+  let y = [u0, v0, ...n0, ...m0, 0].map(F);
+  const ax = (y, k, t) => y.map((c, j) => c + t * k[j]);
+  for (let i = 0; i < (o.max || 64); i++) {
+    const P = [y[0], y[2], y[3], y[4]], V = [y[1], y[5], y[6], y[7]];
+    const a1 = acc(...P), Pm = P.map((c, j) => c + 0.5 * h * V[j] + h * h / 8 * a1[j]), a2 = acc(...Pm), Pe = P.map((c, j) => c + h * V[j] + h * h / 2 * a2[j]), a3 = acc(...Pe);
+    const P1 = P.map((c, j) => c + h * V[j] + h * h / 6 * (a1[j] + 2 * a2[j])), V1 = V.map((c, j) => c + h / 6 * (a1[j] + 4 * a2[j] + a3[j]));
+    const ps1 = y[8] + h / 6 * (dps(P[0]) + 4 * dps(Pm[0]) + dps(P1[0]));
+    const y1 = [P1[0], V1[0], P1[1], P1[2], P1[3], V1[1], V1[2], V1[3], ps1].map(F);
+    const k1 = f(y);
+    steps++;
+    const ev = y[4] * y1[4] < 0 || y1[0] <= 0, e1 = ev ? f(y1) : null;
+    const herm = (j, t) => { const t2 = t * t, t3 = t2 * t; return (2 * t3 - 3 * t2 + 1) * y[j] + (t3 - 2 * t2 + t) * h * k1[j] + (-2 * t3 + 3 * t2) * y1[j] + (t3 - t2) * h * e1[j]; };
+    const dherm = (j, t) => { const t2 = t * t; return (6 * t2 - 6 * t) * y[j] + (3 * t2 - 4 * t + 1) * h * k1[j] + (-6 * t2 + 6 * t) * y1[j] + (3 * t2 - 2 * t) * h * e1[j]; };
+    const root = (j) => { let t = y[j] / (y[j] - y1[j]); for (let q = 0; q < 2; q++) t -= herm(j, t) / dherm(j, t); return t; };
+    const rot = (vx, vy, ps) => { const c = Math.cos(ps), sn = Math.sin(ps); return [vx * c - vy * sn, vx * sn + vy * c]; };
+    let tEnd = 2;
+    if (y1[0] <= 0) tEnd = root(0);
+    if (y[4] * y1[4] < 0) {
+      const t = root(4);
+      if (t <= tEnd) { const rc = 1 / herm(0, t), qx = herm(2, t), qy = herm(3, t), nn = Math.sqrt(rc * rc + a * a) / Math.hypot(qx, qy), q = rot(qx * nn, qy * nn, herm(8, t)); cr.push({ q, r: rc }); }
+    }
+    if (y1[0] <= 0) { const e = rot(herm(2, tEnd), herm(3, tEnd), herm(8, tEnd)); return { captured: false, dir: norm([e[0], e[1], herm(4, tEnd)]), cr, steps }; }
+    y = y1;
+    { const il = 1 / Math.hypot(y[2], y[3], y[4]); y[2] = F(y[2] * il); y[3] = F(y[3] * il); y[4] = F(y[4] * il); }
+    if (y[0] > uh) return { captured: true, cr, steps };
+  }
+  return { captured: true, cr, steps, ranOut: true };
 }
 
 // ---------------------------------------------------------------- 1. shadow outline vs Bardeen (1973)
@@ -135,7 +184,7 @@ function shadowTest(spin, incDeg) {
     let w = 0, m = 0;
     for (let k = 0; k < N; k++) {
       const ang = 2 * Math.PI * (k + 0.5) / N, c = Math.cos(ang), s = Math.sin(ang);
-      const captured = (rho) => trace(xc, launch(T, flip * (cx + rho * c) / r0, rho * s / r0), a).captured;
+      const captured = (rho) => trace(xc, launch(T, flip * (cx + rho * c) / r0, rho * s / r0), a, { single: true }).captured;
       let lo = 0, hi = 8;
       for (let it = 0; it < 40; it++) { const mid = 0.5 * (lo + hi); if (captured(mid)) lo = mid; else hi = mid; }
       const edge = [cx + lo * c, lo * s];
@@ -148,28 +197,23 @@ function shadowTest(spin, incDeg) {
   return { spin, incDeg, maxErr: worst, meanErr: mean, mirror: flips };
 }
 
-// ---------------------------------------------------------------- 2. conserved quantities along rays
-function conservationTest(spin, single) {
-  const a = spin * M;
-  const el = 7 * Math.PI / 180, r0 = 28.8;
-  const xc = [r0 * Math.cos(el), 0, r0 * Math.sin(el)];
-  const F = norm(xc.map((c) => -c)), R = norm(cross(F, [0, 0, 1])), U = cross(R, F);
-  const T = tetrad(xc, a, F, R, U);
-  let wH = 0, wL = 0, wQ = 0, rays = 0;
-  for (let i = -12; i <= 12; i++) for (let j = -8; j <= 8; j++) {
-    const p0 = launch(T, i * 0.05 + 0.011, j * 0.05 + 0.007);
-    const I0 = invariants(xc, p0, a);
-    const scale = Math.max(1, Math.abs(I0.Lz)), qs = Math.max(1, Math.abs(I0.Q));
-    trace(xc, p0, a, { single, track: (x, p) => {
-      if (kr(x, a) < 1.1) return; // inside the disk's inner edge nothing is drawn
-      const I = invariants(x, p, a);
-      wH = Math.max(wH, Math.abs(I.H));
-      wL = Math.max(wL, Math.abs(I.Lz - I0.Lz) / scale);
-      wQ = Math.max(wQ, Math.abs(I.Q - I0.Q) / qs);
-    } });
-    rays++;
+// ---------------------------------------------------------------- 2. against the Cartesian integrator
+// A grid of rays from one viewpoint: final sky direction, capture, and the radii at which the path crosses
+// the disk's plane, compared with the independent reference.
+function agreementTest(spin, elDeg, r0) {
+  const a = spin * M, e = elDeg * Math.PI / 180, xc = [r0 * Math.cos(e), 0, r0 * Math.sin(e)];
+  const F = norm(xc.map((c) => -c)), R = norm(cross(F, [0, 0, 1])), U = cross(R, F), T = tetrad(xc, a, F, R, U);
+  const errs = []; let mism = 0, steps = 0, n = 0, wr = 0;
+  for (let i = -10; i <= 10; i++) for (let j = -10; j <= 10; j++) {
+    const k = 28.8 / r0 * (Math.abs(i) < 4 ? 1 : 2.5), p0 = launch(T, i * 0.02 * k + 0.0004, j * 0.02 * k + 0.0003);
+    const A = reference(xc, p0, a, 8), B = trace(xc, p0, a, { single: true });
+    steps += B.steps; n++;
+    if (A.captured !== B.captured) { mism++; continue; }
+    if (!A.captured) errs.push(Math.acos(Math.min(1, dot(A.dir, B.dir))));
+    if (A.cr.length === B.cr.length) A.cr.forEach((c, q) => { if (c.r > 1.1 && c.r < 15) wr = Math.max(wr, Math.abs(c.r - B.cr[q].r) / c.r); });
   }
-  return { spin, single, rays, maxH: wH, maxRelLz: wL, maxRelQ: wQ };
+  errs.sort((x, y) => x - y);
+  return { spin, elDeg, r0, rays: n, steps: steps / n, mism, median: errs[errs.length >> 1], p95: errs[Math.floor(errs.length * 0.95)], max: errs[errs.length - 1], diskRel: wr };
 }
 
 // ---------------------------------------------------------------- 3. zero spin vs Schwarzschild
@@ -196,30 +240,28 @@ function zeroSpinTest() {
     const chi = deg * Math.PI / 180;
     const want = schwarzschildDeflection(r0, chi); // final direction angle from +x, in the plane
     const ray = (o) => { const t = trace(xc, launch(T, Math.tan(chi), 0), 0, o); return t.captured ? null : Math.atan2(t.dir[1], t.dir[0]); };
-    const got = ray({}), fine = ray({ fine: 20 });
-    // the reference angle is where the ray ends up at infinity; the integrator stops at r = 40, so compare
-    // both the shader's step size and a 20x finer run to separate step error from the early stop
+    const got = ray({ single: true }), fine = ray({ c: 0.015, max: 1e5 });
     const wrap = (d) => Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
     rows.push({ deg, reference: want, shaderSteps: got, errShader: wrap(got - want), errFine: wrap(fine - want) });
   }
   // shadow radius at zero spin: critical impact parameter is 3 sqrt(3)/2 r_s
   const far = 2000, Tf = tetrad([far, 0, 0], 0, F, R, U);
   let lo = 0, hi = 8;
-  for (let it = 0; it < 50; it++) { const mid = 0.5 * (lo + hi); if (trace([far, 0, 0], launch(Tf, mid / far, 0), 0).captured) lo = mid; else hi = mid; }
+  for (let it = 0; it < 50; it++) { const mid = 0.5 * (lo + hi); if (trace([far, 0, 0], launch(Tf, mid / far, 0), 0, { single: true }).captured) lo = mid; else hi = mid; }
   return { rows, shadowRadius: lo, expected: 1.5 * Math.sqrt(3) };
 }
 
 // ---------------------------------------------------------------- run
 const deg = (r) => (r * 180 / Math.PI).toFixed(4) + '°';
 console.log('1. Shadow outline vs Bardeen (1973), observer at r = 2000 r_s. Errors in units of r_s (shadow is ~5 r_s across).');
-for (const [s, i] of [[0.9, 83], [0.9, 60], [0.9, 30], [0.7, 83], [0.5, 83], [0.2, 60], [0.95, 83]]) {
+for (const [s, i] of [[0.9, 83], [0.9, 60], [0.9, 30], [0.7, 83], [0.5, 83], [0.2, 60], [0.95, 83], [0.99, 83], [0.998, 60]]) {
   const t = shadowTest(s, i);
   console.log(`   spin ${s}, inclination ${i}°: max ${t.maxErr.toFixed(4)}, mean ${t.meanErr.toFixed(4)}${t.mirror < 0 ? '  (mirrored left-right)' : ''}`);
 }
-console.log('2. Conserved quantities along 425 rays from the opening viewpoint (spin 0.9), outside the disk\'s inner edge.');
-for (const single of [false, true]) {
-  const t = conservationTest(0.9, single);
-  console.log(`   ${single ? '32-bit state' : '64-bit      '}: max |H| ${t.maxH.toExponential(2)}, max relative drift L_z ${t.maxRelLz.toExponential(2)}, Carter Q ${t.maxRelQ.toExponential(2)}`);
+console.log('2. Against an independent integrator (Cartesian Kerr-Schild, fine steps): 441 rays per viewpoint.');
+for (const [s, el, r0] of [[0.9, 7, 28.8], [0.9, 58, 20], [0.9, 89.5, 12], [0.9, 1.2, 26], [0.5, 40, 150], [0.998, 30, 28.8]]) {
+  const t = agreementTest(s, el, r0);
+  console.log(`   spin ${s}, elevation ${el}°, distance ${r0}: ${t.steps.toFixed(1)} steps a ray; capture disagreements ${t.mism}; sky direction error median ${deg(t.median)}, 95% ${deg(t.p95)}, max ${deg(t.max)}; disk radius error max ${(t.diskRel * 100).toFixed(3)}%`);
 }
 console.log('3. Zero spin vs the Schwarzschild orbit equation (camera at 28.8 r_s).');
 const z = zeroSpinTest();
