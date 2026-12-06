@@ -17,6 +17,7 @@ Not physical: the disk's temperature scale (remapped into visible colours), its 
 | URL | Effect |
 |---|---|
 | `?spin=0.5` | Spin from 0 to 0.998 |
+| `?palette=warm` | Warm disk colours: white through orange to deep red at the rim. Not physical; the default keeps the true slow white-to-pale-orange change. `C` toggles it live |
 | `?fast` | Non-rotating version using a per-frame lookup table (the 120 Hz path; phones use it by default) |
 | `?perf=1` | On-screen timing report after about 12 seconds |
 
@@ -25,7 +26,7 @@ Not physical: the disk's temperature scale (remapped into visible colours), its 
 - `W A S D` fly, `E`/`Q` up/down, `Shift` faster
 - Drag to orbit the hole, scroll to move closer or further
 - Click for mouse look, `Esc` to release
-- `1`–`5` viewpoints, `T` tour, `P` pause, `L` labels, `H` hide text, `F` fullscreen
+- `1`–`5` viewpoints, `T` tour, `P` pause, `L` labels, `C` disk colours, `H` hide text, `F` fullscreen
 - Touch: one finger orbits, pinch zooms
 
 ## Building

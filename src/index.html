@@ -25,7 +25,7 @@ canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;object-fit:
 <div id="h" class="t">W A S D  fly      E / Q  up / down      Shift  faster
 drag  orbit the hole      scroll  closer / further
 click  mouse look (Esc to release)
-1–5  viewpoints   T  tour   P  pause   L  labels   H  hide</div>
+1–5  viewpoints   T  tour   P  pause   L  labels   C  colours   H  hide</div>
 <div id="b" class="t"><button id="bv">view</button><button id="bl">labels</button></div>
 <div id="p" class="t"></div>
 <div id="e" class="t"></div>
@@ -428,7 +428,9 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
   }
   // blackbody: temperature follows flux^(1/4), shifted by g; brightness by g^4. (Real disks are far hotter;
   // the temperature scale is remapped into the visible range.)
-  let T = 7000. * pow(max(x * x * x * (1. - sqrt(x)) / .0567, 1e-4), .25) * (.92 + .16 * hot) * g;
+  let fx = max(x * x * x * (1. - sqrt(x)) / .0567, 1e-4);
+  // u.misc2.w = 1: the optional warm palette, which stretches the range so the rim cools to deep red (not physical)
+  let T = mix(7000. * pow(fx, .25), 900. + 5600. * pow(fx, .55), u.misc2.w) * (.92 + .16 * hot) * g;
   return vec4f(bb(T) * em * g * g * g * g * 3. * al, al);
 }
 @fragment fn fs(v: VO) -> @location(0) vec4f {
@@ -846,10 +848,10 @@ const S = new Float64Array(48);
 const PX = 0, PY = 1, PZ = 2, YAW = 3, PIT = 4, VX = 5, VY = 6, VZ = 7, TSIM = 8, LAST = 9, AUTO = 10, OAZ = 11, OEL = 12,
   PAUSE = 13, LABEL = 14, LUTU = 15, LOCK = 16, DRAG = 17, MOVED = 18, LX = 19, LY = 20, PINCH = 21, FRAME = 22, EXPO = 23,
   T0X = 24, T0Y = 25, T1X = 26, T1Y = 27, T0 = 28, T1 = 29, VIEW = 30, BLOOM = 31, ZOOM = 32,
-  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43;
+  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44;
 const keys = new Uint8Array(8);
-const KM = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2, KeyD: 3, ArrowRight: 3, KeyE: 4, Space: 4, KeyQ: 5, KeyC: 5, ShiftLeft: 6, ShiftRight: 6 };
-S[EXPO] = +Q.get('exp') || 1; S[BLOOM] = Q.has('bloom') ? +Q.get('bloom') : .06; S[AUTO] = 1; S[T0] = S[T1] = -1; S[LUTU] = -1; S[RSC] = +Q.get('scale') || 1; S[HOLD] = 480;
+const KM = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2, KeyD: 3, ArrowRight: 3, KeyE: 4, Space: 4, KeyQ: 5, ShiftLeft: 6, ShiftRight: 6 };
+S[EXPO] = +Q.get('exp') || 1; S[BLOOM] = Q.has('bloom') ? +Q.get('bloom') : .06; S[PAL] = +(Q.get('palette') === 'warm'); S[AUTO] = 1; S[T0] = S[T1] = -1; S[LUTU] = -1; S[RSC] = +Q.get('scale') || 1; S[HOLD] = 480;
 const RMIN = KERR ? 2.2 : 1.6, RMAX = 400;
 // spin a = a* M (M = 1/2), horizon radius and innermost stable prograde orbit
 const KA = SPIN * .5, KRH = .5 * (1 + Math.sqrt(1 - SPIN * SPIN));
@@ -960,7 +962,7 @@ function render() {
     UB[52] = TT[21]; UB[53] = TT[22]; UB[54] = TT[23]; UB[55] = TT[20];
     UB[7] = KRH * u0; UB[11] = -9;
   }
-  UB[32] = (S[TSIM] * .05) % (2 * Math.PI); UB[33] = S[BLOOM]; UB[34] = 1 / LV;
+  UB[32] = (S[TSIM] * .05) % (2 * Math.PI); UB[33] = S[BLOOM]; UB[34] = 1 / LV; UB[35] = S[PAL];
   dev.queue.writeBuffer(ubuf, 0, UB);
   const enc = dev.createCommandEncoder();
   let p;
@@ -1062,6 +1064,7 @@ addEventListener('keydown', e => {
   else if (c === 'KeyT') S[AUTO] = +!S[AUTO];
   else if (c === 'KeyP') S[PAUSE] = +!S[PAUSE];
   else if (c === 'KeyL') labels();
+  else if (c === 'KeyC') S[PAL] = +!S[PAL];
   else if (c === 'KeyH') document.body.classList.toggle('q');
   else if (c === 'KeyF') fs();
 });
