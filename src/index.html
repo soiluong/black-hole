@@ -421,7 +421,7 @@ fn lanes(th: f32, lr: f32, dth: vec2f, dlr: vec2f, N: f32, m: f32, p: f32) -> f3
   let w = th * p / TAU;
   let D = u.time * (VLR * N);
   let L = lr * N - w + D - .5;
-  let n0 = floor(L); let t = smoothstep(.2, .8, L - n0);
+  let n0 = floor(L); let t = smoothstep(.22, .78, L - n0);
   var acc = 0.;
   for (var i = 0; i < 2; i++) {
     let n = n0 + f32(i);
@@ -465,10 +465,10 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
     let nn = vec3f(s1 * .3 + s2 * .36 + s3 * .34, s1, s2);
     let edge = 1. - smoothstep(ROUT * .5, ROUT, r + (nn.y - .5));
     let arm = .5 + .5 * cos(2. * (th + u.misc2.x) - 5. * lr);
-    let dens = clamp(nn.x * 1.7 - .35 + (arm - .5) * .2, 0., 1.);
+    let dens = clamp(nn.x * 1.95 - .475 + (arm - .5) * .2, 0., 1.);
     hot = dens;
     em = fx * edge * (.65 + .7 * dens) * (.85 + .3 * nn.y);
-    al = clamp(edge * 3. * smoothstep(rin, rin * 1.03, r), 0., 1.);
+    al = clamp(edge * 1.6, 0., 1.) * smoothstep(rin, rin * 1.03, r);
   }
   if (fl > 0.) {
     let k = 3. / rin; let lo = (r - .5 * wr) * k; let hi = (r + .5 * wr) * k; let w2 = clamp(hi - lo, 1e-3, 24.);
@@ -491,13 +491,19 @@ fn ring(r: f32, lz: f32, es: f32) -> vec4f {
   let g = es / (ut * (1. - om * lz));
   let fx = ptf(r);
   let edge = 1. - smoothstep(ROUT * .5, ROUT, r);
-  let al = clamp(edge * 3. * smoothstep(rin, rin * 1.03, r), 0., 1.);
+  let al = clamp(edge * 1.6, 0., 1.) * smoothstep(rin, rin * 1.03, r);
   let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * g;
   return vec4f(min(bb(T) * fx * edge * g * g * g * g * 1.8 * al, vec3f(1.5)) * smoothstep(1500., 2600., T), al);
 }
-// What one light path meets: up to two crossings of the disk (point, radius, photon angular momentum),
-// the jet glow gathered before, between and after them, how it ended, and its final direction.
-struct Mr { nh: i32, st: i32, q0: vec2f, q1: vec2f, r0: f32, r1: f32, l0: f32, l1: f32, j0: vec3f, j1: vec3f, j2: vec3f, vd: vec3f, es: f32 }
+// What one light path meets: its first two crossings of the equatorial plane (point and radius), the jet glow
+// gathered before, between and after them, how it ended, its final direction, its angular momentum lz, and G.
+// r1 is defined for every path so that it varies continuously across the screen: the horizon radius if the
+// path is captured before a second crossing, RB if it leaves without one.
+// G is the least value of the radial potential R(r) = (r^2 + a^2 - a lz)^2 - Delta (Q + (lz - a)^2) outside the
+// horizon (Bardeen 1973). It is zero exactly on the edge of the shadow, where R has a double root (a spherical
+// photon orbit), so G over its screen gradient is the distance to that edge in pixels.
+const RB = 30.;
+struct Mr { nh: i32, st: i32, q0: vec2f, q1: vec2f, r0: f32, r1: f32, lz: f32, G: f32, j0: vec3f, j1: vec3f, j2: vec3f, vd: vec3f, es: f32 }
 fn march(ndc: vec2f) -> Mr {
   let a = u.ksF.w; let rh = u.ksU.w;
   let tx = ndc.x * length(u.camR); let ty = ndc.y * length(u.camU);
@@ -509,9 +515,19 @@ fn march(ndc: vec2f) -> Mr {
   let es = 1. / (pt0 - u.ksL.w * Lc);
   var p = (pv + u.ksL.w * Lc * u.ksL.xyz) * es;
   var x = u.camPos.zxy;
-  let r0 = 1. / u.u0 * rh;
   let resc = max(1.15 * length(x), 40.);
-  var hq0 = vec2f(0.); var hq1 = vec2f(0.); var hr0 = 0.; var hr1 = 0.; var hl0 = 0.; var hl1 = 0.;
+  // conserved along the path: angular momentum about the spin axis and Carter's constant
+  let lz = x.x * p.y - x.y * p.x;
+  let rc0 = kr(x, a); let ct = x.z / rc0; let s2 = max(1. - ct * ct, 1e-6);
+  let pth = ct * inverseSqrt(s2) * dot(x.xy, p.xy) - rc0 * sqrt(s2) * p.z;
+  let K = pth * pth + ct * ct * (lz * lz / s2 - a * a) + (lz - a) * (lz - a);
+  let c1 = a * a - a * lz;
+  // outermost minimum of R: Newton from beyond the largest root of R'
+  var rm = 2. * max(sqrt(abs(c1 - .5 * K)), pow(.125 * abs(K), .3333)) + .1;
+  for (var i = 0; i < 7; i++) { rm -= (4. * rm * (rm * rm + c1) - (2. * rm - 1.) * K) / max(12. * rm * rm + 4. * c1 - 2. * K, 1e-3); }
+  rm = max(rm, rh);
+  let G = (rm * rm + c1) * (rm * rm + c1) - (rm * rm - rm + a * a) * K;
+  var hq0 = vec2f(0.); var hq1 = vec2f(0.); var hr0 = 0.; var hr1 = RB;
   var nh = 0; var st = 0; // st: 0 flying, 1 escaped, 2 captured, 3 stopped at opaque disk
   var j0 = vec3f(0.); var j1 = vec3f(0.); var j2 = vec3f(0.);
   var vd = vec3f(0.);
@@ -551,10 +567,9 @@ fn march(ndc: vec2f) -> Mr {
       let m3 = deriv(x + .5 * hs * m2.dx, p + .5 * hs * m2.dp, a);
       let m4 = deriv(x + hs * m3.dx, p + hs * m3.dp, a);
       let q = (x + hs / 6. * (k1.dx + 2. * m2.dx + 2. * m3.dx + m4.dx)).xy;
-      let pm = p + hs / 6. * (k1.dp + 2. * m2.dp + 2. * m3.dp + m4.dp);
       let rq = sqrt(max(dot(q, q) - a * a, 1e-4));
-      if (rq > u.ksR.w * .85 && rq < ROUT * 2.5) {
-        if (nh == 0) { hq0 = q; hr0 = rq; hl0 = q.x * pm.y - q.y * pm.x; } else { hq1 = q; hr1 = rq; hl1 = q.x * pm.y - q.y * pm.x; }
+      if (rq < ROUT * 2.5) {
+        if (nh == 0) { hq0 = q; hr0 = rq; } else { hq1 = q; hr1 = min(rq, RB); }
         nh++;
         if (rq > u.ksR.w * 1.05 && rq < 9.) { st = 3; }
       }
@@ -563,7 +578,8 @@ fn march(ndc: vec2f) -> Mr {
     let rn = kr(x, a);
     if (rn < rh + .05) { st = 2; } else if (rn > resc && rn > k1.r) { st = 1; }
   }
-  return Mr(nh, st, hq0, hq1, hr0, hr1, hl0, hl1, j0, j1, j2, vd, es);
+  if (nh < 2 && st != 1 && st != 3) { hr1 = rh; }
+  return Mr(nh, st, hq0, hq1, hr0, hr1, lz, G, j0, j1, j2, vd, es);
 }
 @fragment fn fs(v: VO) -> @location(0) vec4f {
   let ndc = vec2f(v.uv.x * 2. - 1., 1. - v.uv.y * 2.);
@@ -572,33 +588,62 @@ fn march(ndc: vec2f) -> Mr {
   let dir = normalize(m.vd).yzx;
   let dirx = dpdx(dir); let diry = dpdy(dir);
   let g0x = dpdx(m.q0); let g0y = dpdy(m.q0); let g1x = dpdx(m.q1); let g1y = dpdy(m.q1);
-  let kind = f32(m.st == 2); // the rim of the shadow; thin later images are caught by the test below
+  let rin = u.ksR.w;
+  let kind = f32(m.st == 2);
   let rim = abs(dpdx(kind)) + abs(dpdy(kind)) > 0.;
+  let gG = vec2f(dpdx(m.G), dpdy(m.G)); let gl = max(length(gG), 1e-30);
+  let gr = vec2f(dpdx(m.r1), dpdy(m.r1)); let gm = abs(gr.x) + abs(gr.y);
   var col = m.j0; var T = 1.;
-  if (m.nh > 0) { let h = disk(m.q0, g0x, g0y, m.r0, m.l0, m.es); col += h.rgb; T *= 1. - h.a; }
+  if (m.nh > 0 && m.r0 > rin * .85) { let h = disk(m.q0, g0x, g0y, m.r0, m.lz, m.es); col += h.rgb; T *= 1. - h.a; }
   col += T * m.j1;
-  let thin = m.nh > 1 && length(vec2f(dot(m.q1, g1x), dot(m.q1, g1y))) > .12 * m.r1;
-  if (rim || thin) {
-    // Where neighbouring pixels see different things (the photon ring, the rim of the shadow), the later,
-    // thin image of the disk is averaged over four points inside the pixel so that it cannot break into dots.
-    var off = array<vec2f, 8>(vec2f(0.), vec2f(-.38, .16), vec2f(.16, .4), vec2f(.36, -.3), vec2f(-.14, -.42), vec2f(.44, .1), vec2f(-.44, -.12), vec2f(-.1, .12));
-    let ns = 8;
-    var acc = vec4f(0.);
-    for (var i = 0; i < ns; i++) {
+  var cov = f32(m.st == 1); var sd = dir;
+  // The second image of the disk (the bright ring hugging the shadow) can be far thinner than a pixel. It is
+  // handled wherever the pixel is within 4 pixels of the shadow's edge, or the second crossing's radius changes
+  // quickly across it: the path is traced at 9 points on a line across the pixel, along the normal to the edge,
+  // and between each neighbouring pair the ring's light is integrated over the radii the pair spans. The
+  // result changes smoothly as the ring moves through the pixel, so it cannot break into dots.
+  let band = abs(m.G) < 4. * gl;
+  let thin = gm > .12 * m.r1 && m.r1 - gm < ROUT && m.r1 + gm > rin;
+  if ((band || rim || thin) && T > .015) {
+    var nr = gG / gl;
+    if (!band && gm > 0.) { nr = gr / length(gr); }
+    let stp = (nr.x * sx + nr.y * sy) * .125;
+    var acc = vec4f(0.); var esc = 0.; var pr = 0.; var pt = 0.; var pe = 0.; var lo = RB; var hi = 0.;
+    for (var i = 0; i < 9; i++) {
       var s = m;
-      if (i > 0) { s = march(ndc + off[i].x * sx + off[i].y * sy); }
-      if (s.nh > 1) { let t0 = 1. - ring(s.r0, s.l0, s.es).a; let h = ring(s.r1, s.l1, s.es); acc += vec4f(h.rgb * t0, h.a); }
+      if (i != 4) { s = march(ndc + f32(i - 4) * stp); }
+      let t0 = select(1., 1. - ring(s.r0, s.lz, s.es).a, s.nh > 0);
+      let e = f32(s.st == 1);
+      if (e > 0. && m.st != 1) { sd = normalize(s.vd).yzx; }
+      lo = min(lo, s.r1); hi = max(hi, s.r1);
+      if (i > 0) {
+        let a0 = max(min(pr, s.r1), rin) - 5e-4; let a1 = min(max(pr, s.r1), ROUT) + 5e-4;
+        if (a1 > a0) {
+          let c = .5 * (ring(mix(a0, a1, .2113), s.lz, s.es) + ring(mix(a0, a1, .7887), s.lz, s.es));
+          acc += c * vec4f(vec3f(.5 * (pt + t0)), 1.) * clamp((a1 - a0) / (abs(s.r1 - pr) + 1e-3), 0., 1.);
+        }
+        esc += .5 * (pe + e);
+      }
+      pr = s.r1; pt = t0; pe = e;
     }
-    col += acc.rgb / f32(ns); T *= 1. - acc.a / f32(ns);
-  } else if (m.nh > 1 && T > .015) { let h = disk(m.q1, g1x, g1y, m.r1, m.l1, m.es); col += T * h.rgb; T *= 1. - h.a; }
+    acc *= .125; cov = esc * .125;
+    // where the image is wide enough to resolve, keep its texture
+    var w = 1.;
+    if (m.nh > 1) {
+      w = smoothstep(.05, .15, (hi - lo) / m.r1);
+      if (w < 1.) { let h = disk(m.q1, g1x, g1y, m.r1, m.lz, m.es); acc = mix(vec4f(T * h.rgb, h.a), acc, w); }
+    }
+    col += acc.rgb; T *= 1. - acc.a;
+  } else if (m.nh > 1 && T > .015) { let h = disk(m.q1, g1x, g1y, m.r1, m.lz, m.es); col += T * h.rgb; T *= 1. - h.a; }
   col += T * m.j2;
+  if (m.st != 1 && cov > 0. && T > .015) { col += T * cov * textureSampleLevel(sky, sA, sd, 4.).rgb; }
   if (m.st == 1 && T > .015) {
     let sk = textureSampleGrad(sky, sA, dir, dirx, diry).rgb;
     let A = dot(dirx, dirx); let B = dot(dirx, diry); let C = dot(diry, diry);
     let det = max(A * C - B * B, 1e-30);
     let mg = u.misc.w * u.misc.w / sqrt(det);
     let px = vec4f(A / det, B / det, C / det, min(mg, 5.) * smoothstep(.03, .2, mg));
-    col += T * (sk + 110. * starLayer(dir, dirx, diry, px, 10., 1u, .4) + 22. * starLayer(dir, dirx, diry, px, 30., 2u, .5)
+    col += T * cov * (sk + 110. * starLayer(dir, dirx, diry, px, 10., 1u, .4) + 22. * starLayer(dir, dirx, diry, px, 30., 2u, .5)
       + 5. * starLayer(dir, dirx, diry, px, 85., 3u, .5) + 2.5 * starLayer(dir, dirx, diry, px, 210., 4u, clamp(dot(sk, vec3f(12.)), .04, .9)));
   }
   return vec4f(col, 1.);

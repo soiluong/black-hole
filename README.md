@@ -47,6 +47,8 @@ What is computed from the physics:
 
 What is not: the disk's temperature scale (shifted down so colour is visible; a real disk this close is far hotter), its streak texture and inward drift, the jet's brightness and structure, and the sky. The camera's own motion does not distort the view, only the first two images of the disk are traced, and light bending is cut off beyond 40 r_s.
 
+The second image of the disk is the thin bright ring hugging the shadow. The shadow's edge is located exactly for every pixel from the light path's conserved angular momentum and Carter constant (the path's radial potential has a double root there [4]), and within 4 pixels of it the ring is integrated across the pixel instead of point-sampled, so it stays a continuous line however thin it gets.
+
 ### Checks
 
 `node tools/verify.mjs` runs three tests on a line-for-line JavaScript port of the shader's equations and step rule. It tests the mathematics and the step scheme, not the GPU code itself. Results (r_s = 1):
@@ -81,4 +83,4 @@ Bibliographic details were checked against Crossref, arXiv, INSPIRE and Open Lib
 
 ## Status
 
-Work in progress. Measured on an M4 Pro at 3456×2234 in Safari, the spinning version ran at roughly 68–96 frames a second; it has not been timed on other hardware. Known visual issues: aliasing on the thin photon ring, moiré in the disk streaks at some angles, and artifacts at the jet base.
+Work in progress. Measured on an M4 Pro at 3456×2234 in Safari, the spinning version ran at roughly 68–96 frames a second; it has not been timed on other hardware. The current build has not been re-timed. Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.
