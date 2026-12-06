@@ -178,11 +178,11 @@ fn bb(T: f32) -> vec3f {
 }
 fn dtex(a: f32, lr: f32, gx: vec2f, gy: vec2f, off: f32) -> vec3f {
   let k = 3. / TAU; let la = length(gx); let lb = length(gy);
-  let gs = mix(.7, 1.5, smoothstep(1.6, 5., max(la, lb) / max(min(la, lb), 1e-9)));
+  let gs = mix(.55, 1.5, smoothstep(1.6, 5., max(la, lb) / max(min(la, lb), 1e-9)));
   let w = a / TAU; let wx = vec2f(0., gx.x / TAU); let wy = vec2f(0., gy.x / TAU);
   let s1 = textureSampleGrad(noi, sA, vec2f(a * k, lr * k - w + u.ph2.z + off), (gx * k - wx) * gs, (gy * k - wy) * gs);
-  let s2 = textureSampleGrad(noi, sA, vec2f(a * k * 2. + off, lr * k * 4. - w + u.ph2.z * 4. + off * 3.), (gx * vec2f(2., 4.) * k - wx) * gs, (gy * vec2f(2., 4.) * k - wy) * gs);
-  let s3 = textureSampleGrad(noi, sA, vec2f(a * k * 3. + off * 5., lr * k * 16. - w + u.ph2.z * 16. + off * 7.), (gx * vec2f(3., 16.) * k - wx) * gs, (gy * vec2f(3., 16.) * k - wy) * gs);
+  let s2 = textureSampleGrad(noi, sA, vec2f(a * k + off, lr * k * 4. - w + u.ph2.z * 4. + off * 3.), (gx * vec2f(1., 4.) * k - wx) * gs, (gy * vec2f(1., 4.) * k - wy) * gs);
+  let s3 = textureSampleGrad(noi, sA, vec2f(a * k * 2. + off * 5., lr * k * 16. - w + u.ph2.z * 16. + off * 7.), (gx * vec2f(2., 16.) * k - wx) * gs, (gy * vec2f(2., 16.) * k - wy) * gs);
   return vec3f(s1.x * .36 + s2.y * .28 + s2.x * .18 + s3.x * .18, s1.z, s1.w * .55 + s2.w * .45);
 }
 `;
@@ -436,11 +436,11 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
     let n1 = dtex(th + w * u.ph.x, lr, vec2f(dtx + dw * u.ph.x * drx, drx / r), vec2f(dty + dw * u.ph.x * dry, dry / r), u.ph2.x);
     let n2 = dtex(th + w * u.ph.y, lr, vec2f(dtx + dw * u.ph.y * drx, drx / r), vec2f(dty + dw * u.ph.y * dry, dry / r), u.ph2.y);
     let nn = (n1 * u.ph.z + n2 * u.ph.w - .5) / sqrt(u.ph.z * u.ph.z + u.ph.w * u.ph.w) + .5;
-    let edge = 1. - smoothstep(ROUT * .5, ROUT, r + (nn.y - .5) * 2.);
-    let arm = .5 + .5 * cos(2. * (th + u.misc2.x) - 5. * lr + 5. * (nn.y - .5));
-    let dens = smoothstep(.25, .75, nn.x * 1.9 - .45 + (nn.z - .5) * .5 + (nn.y - .5) * .14 + (arm - .5) * .2);
+    let edge = 1. - smoothstep(ROUT * .5, ROUT, r + (nn.y - .5));
+    let arm = .5 + .5 * cos(2. * (th + u.misc2.x) - 5. * lr);
+    let dens = smoothstep(.2, .8, nn.x * 1.9 - .45 + (nn.z - .5) * .06 + (nn.y - .5) * .06 + (arm - .5) * .25);
     hot = dens;
-    em = fx * edge * (.5 + dens) * (.7 + .6 * nn.y);
+    em = fx * edge * (.65 + .7 * dens) * (.85 + .3 * nn.y);
     al = clamp(edge * 1.6 * smoothstep(rin, rin * 1.03, r) * mix(1., .7 + .3 * dens, smoothstep(11., 14.5, r)), 0., 1.);
   }
   if (fl > 0.) {
@@ -452,7 +452,7 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
   // the temperature scale is remapped into the visible range.)
   // u.misc2.w = 1: the optional warm palette, which stretches the range so the rim cools to deep red (not physical)
   let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * (.92 + .16 * hot) * g;
-  return vec4f(bb(T) * em * g * g * g * g * 3. * al, al);
+  return vec4f(bb(T) * em * g * g * g * g * 1.8 * al, al);
 }
 // The same disk without its texture: used for images of the disk too thin to resolve.
 fn ring(r: f32, lz: f32, es: f32) -> vec4f {
@@ -466,7 +466,7 @@ fn ring(r: f32, lz: f32, es: f32) -> vec4f {
   let edge = 1. - smoothstep(ROUT * .5, ROUT, r);
   let al = clamp(edge * 1.6 * smoothstep(rin, rin * 1.03, r), 0., 1.);
   let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * g;
-  return vec4f(min(bb(T) * fx * edge * g * g * g * g * 3. * al, vec3f(6.)), al);
+  return vec4f(min(bb(T) * fx * edge * g * g * g * g * 1.8 * al, vec3f(1.5)), al);
 }
 // What one light path meets: up to two crossings of the disk (point, radius, photon angular momentum),
 // the jet glow gathered before, between and after them, how it ended, and its final direction.
@@ -511,10 +511,10 @@ fn march(ndc: vec2f) -> Mr {
       let ca = c - off; let cb = c + off;
       let aa = atan2(ca.x, ca.y) / TAU; let ab = atan2(cb.x, cb.y) / TAU;
       let fil = .5 * (textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, aa * 3. + lr * 2.6 * sg), 2.).y + textureSampleLevel(noi, sA, vec2f(lr * .25 - u.ph2.w, ab * 3. + lr * 2.6 * sg), 2.).y);
-      let kn = .5 * (textureSampleLevel(noi, sA, vec2f(aa + lr * .7 * sg, lr * 1.1 - u.ph2.w), 3.).z + textureSampleLevel(noi, sA, vec2f(ab + lr * .7 * sg, lr * 1.1 - u.ph2.w), 3.).z);
+      let kn = textureSampleLevel(noi, sA, vec2f(.37 + .2 * sg, lr * 1.2 - u.ph2.w), 5.).z;
       let f = smoothstep(1.2, 3.5, rr) * pow(3. / rr, 1.5) * exp(-rr / 7.);
-      let e = wI * f / R * (.45 + 1.5 * smoothstep(.36, .66, kn)) * (exp(-d2) * (.3 + .4 * fil) * .32 + 3.2 * exp(-d2 * 9.));
-      let jc = e * .5 * mix(vec3f(.22, .42, 1.), vec3f(.8, .93, 1.), exp(-d2 * 9.));
+      let e = wI * f / R * (.85 + .3 * smoothstep(.25, .75, kn)) * (exp(-d2) * (.4 + .25 * fil) * .22 + 3.2 * exp(-d2 * 9.));
+      let jc = e * .5 * mix(vec3f(.16, .36, 1.), vec3f(.75, .9, 1.), exp(-d2 * 9.));
       if (nh == 0) { j0 += jc; } else if (nh == 1) { j1 += jc; } else { j2 += jc; }
     }
     // disk: the path crosses the equatorial plane
@@ -729,9 +729,9 @@ const FINAL = COMMON + /*wgsl*/`
 @group(0) @binding(3) var sL: sampler;
 // filmic curve per channel: keeps the oranges saturated and lets the hottest parts burn to white
 fn aces(c: vec3f) -> vec3f {
-  let m0 = max(max(c.x, max(c.y, c.z)), 1e-5); let m = m0 / (1. + .1 * m0);
+  let m0 = max(max(c.x, max(c.y, c.z)), 1e-5); let m = m0 / (1. + .28 * m0);
   let t = clamp(m * (2.51 * m + .03) / (m * (2.43 * m + .59) + .14), 0., 1.);
-  return mix(c / m0 * t, vec3f(t), .45 * smoothstep(1.5, 6., m));
+  return mix(c / m0 * t, vec3f(t), .35 * smoothstep(1.5, 3.4, m));
 }
 @fragment fn fs(v: VO) -> @location(0) vec4f {
   var c = textureSampleLevel(scn, sL, min(v.uv * u.rs, u.rs - .5 / vec2f(textureDimensions(scn))), 0.).rgb;
@@ -956,7 +956,7 @@ const tanY = () => W >= H ? .42 : Math.min(.9, .34 * H / W), tanX = () => tanY()
 const VIEWS = [1, 7, 122, 1.25, 58, 172, -13, 17, 25, 2.3, 15, 100, .9, 1.2, 150];
 const view = i => {
   i = ((i % 5) + 5) % 5; S[VIEW] = i;
-  const d = VIEWS[i * 3], r = d < 0 ? -d * (W < H ? 1.5 : 1) : (d > 2 && W < H ? 1.7 : d) * (W < H ? 8.6 : 15) / (tanX() * .8), el = VIEWS[i * 3 + 1] * Math.PI / 180, az = VIEWS[i * 3 + 2] * Math.PI / 180;
+  const d = VIEWS[i * 3], r = d < 0 ? -d * (W < H ? 2.3 : 1) : (d > 2 && W < H ? 1.7 : d) * (W < H ? 8.6 : 15) / (tanX() * .8), el = VIEWS[i * 3 + 1] * Math.PI / 180, az = VIEWS[i * 3 + 2] * Math.PI / 180;
   S[PX] = r * Math.cos(el) * Math.sin(az); S[PY] = r * Math.sin(el); S[PZ] = r * Math.cos(el) * Math.cos(az);
   S[VX] = S[VY] = S[VZ] = S[OAZ] = S[OEL] = 0; S[ROLL] = W < H ? .95 : 0; aim();
 };
@@ -983,7 +983,7 @@ function tick(dt) {
 }
 
 /* ----------------------------------------------------------------- render */
-const PT = 5; // seconds per phase of the two blended disk patterns (hides the winding-up of the shear)
+const PT = 3; // seconds per phase of the two blended disk patterns (hides the winding-up of the shear)
 const subs = [null];
 let qs, qres, qbufs, qfree;
 const PN = 1200, pFrame = new Float32Array(PN), pGpu = new Float32Array(PN), pScene = new Float32Array(PN);
@@ -1183,7 +1183,7 @@ document.addEventListener('visibilitychange', () => { S[WN] = -60; S[RI] = 0 });
 size();
 view(+Q.get('view') ? +Q.get('view') - 1 : 0);
 if (Q.has('label')) labels();
-if (KERR) $('kc').textContent = 'spin ' + SPIN + ' of the maximum: the shadow is flattened on the side turning toward you';
+if (KERR) $('kc').textContent = 'spin ' + SPIN + ' of the maximum: the shadow is flattened on the side turning toward you;\n   the singularity of a spinning hole is a ring ' + (2 * KA).toFixed(2) + ' rₛ across, not a point';
 if (PERF) { document.body.classList.add('q'); rec = 1; warm = 240; setTimeout(() => { if (performance.memory) heap0 = performance.memory.usedJSHeapSize }, 2500) }
 if (DBG) self.BH = { S, UB, dev, render, tick, view, bench, size, orbit, dolly, aim, labels, info: () => ({ W, H, LV, FMT, feats: [...ad.features], dpr: devicePixelRatio }) };
 else requestAnimationFrame(frame);
