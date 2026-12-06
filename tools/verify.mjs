@@ -74,7 +74,7 @@ function launch(T, tx, ty) {
 // floats after every step, to mimic the GPU. `fine` shrinks the steps (reference solution).
 // innermost (prograde, equatorial) photon orbit: nothing that gets well inside it comes back out
 const rph = (a) => 2 * M * (1 + Math.cos(2 / 3 * Math.acos(-a / M)));
-const K = +process.env.K || 0.2, HMIN = +process.env.HMIN || 0.03, CAP = +process.env.CAP || 0;
+const FAR = +process.env.FAR || 1e9, K = +process.env.K || 0.2, HMIN = +process.env.HMIN || 0.03, CAP = +process.env.CAP || 0;
 function trace(x0, p0, a, { single = false, fine = 1, track = null } = {}) {
   const rh = M + Math.sqrt(M * M - a * a), resc = Math.max(1.15 * Math.hypot(...x0), 40), rcap = CAP ? rh + 0.4 * (rph(a) - rh) : rh + 0.05;
   let x = x0.slice(), p = p0.slice(), vd = [0, 0, 0];
@@ -83,12 +83,17 @@ function trace(x0, p0, a, { single = false, fine = 1, track = null } = {}) {
     const sm = Math.min(1, Math.max(0, (k1.r - 7) / 15)), ss = sm * sm * (3 - 2 * sm);
     const h = -Math.max(HMIN, (K + (0.5 - K) * ss) * (k1.r - 0.9 * rh)) / fine;
     const k2 = deriv(add(x, k1.dx, 0.5 * h), add(p, k1.dp, 0.5 * h), a);
-    const k3 = deriv(add(x, k2.dx, 0.5 * h), add(p, k2.dp, 0.5 * h), a);
-    const k4 = deriv(add(x, k3.dx, h), add(p, k3.dp, h), a);
-    for (let j = 0; j < 3; j++) {
-      x[j] += h / 6 * (k1.dx[j] + 2 * k2.dx[j] + 2 * k3.dx[j] + k4.dx[j]);
-      p[j] += h / 6 * (k1.dp[j] + 2 * k2.dp[j] + 2 * k3.dp[j] + k4.dp[j]);
-      if (single) { x[j] = f32(x[j]); p[j] = f32(p[j]); }
+    if (k1.r > FAR && fine === 1) {
+      // far from the hole the path is nearly straight: the two-stage midpoint rule is enough
+      for (let j = 0; j < 3; j++) { x[j] += h * k2.dx[j]; p[j] += h * k2.dp[j]; if (single) { x[j] = f32(x[j]); p[j] = f32(p[j]); } }
+    } else {
+      const k3 = deriv(add(x, k2.dx, 0.5 * h), add(p, k2.dp, 0.5 * h), a);
+      const k4 = deriv(add(x, k3.dx, h), add(p, k3.dp, h), a);
+      for (let j = 0; j < 3; j++) {
+        x[j] += h / 6 * (k1.dx[j] + 2 * k2.dx[j] + 2 * k3.dx[j] + k4.dx[j]);
+        p[j] += h / 6 * (k1.dp[j] + 2 * k2.dp[j] + 2 * k3.dp[j] + k4.dp[j]);
+        if (single) { x[j] = f32(x[j]); p[j] = f32(p[j]); }
+      }
     }
     vd = k1.dx.map((c) => -c);
     if (track) track(x, p);

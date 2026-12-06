@@ -178,7 +178,7 @@ fn bb(T: f32) -> vec3f {
 }
 fn dtex(a: f32, lr: f32, gx: vec2f, gy: vec2f, off: f32) -> vec3f {
   let k = 3. / TAU; let la = length(gx); let lb = length(gy);
-  let gs = mix(.5, 1.5, smoothstep(1.6, 5., max(la, lb) / max(min(la, lb), 1e-9)));
+  let gs = mix(.7, 1.5, smoothstep(1.6, 5., max(la, lb) / max(min(la, lb), 1e-9)));
   let w = a / TAU; let wx = vec2f(0., gx.x / TAU); let wy = vec2f(0., gy.x / TAU);
   let s1 = textureSampleGrad(noi, sA, vec2f(a * k, lr * k - w + u.ph2.z + off), (gx * k - wx) * gs, (gy * k - wy) * gs);
   let s2 = textureSampleGrad(noi, sA, vec2f(a * k * 2. + off, lr * k * 4. - w + u.ph2.z * 4. + off * 3.), (gx * vec2f(2., 4.) * k - wx) * gs, (gy * vec2f(2., 4.) * k - wy) * gs);
@@ -407,6 +407,7 @@ fn ptf(r: f32) -> f32 {
     - u.kp1.y * log((x - k.z) / (k.x - k.z)) - u.kp1.z * log((x - k.w) / (k.x - k.w));
   return max(1.5 * br / (x * x * (x * x * x - 3. * x + 2. * sp) * 2. * r) * u.kp1.w, 0.);
 }
+fn erf(x: f32) -> f32 { let t = x * x; return sign(x) * sqrt(1. - exp(-t * (1.2732 + .147 * t) / (1. + .147 * t))); }
 fn kr(x: vec3f, a: f32) -> f32 { let b = dot(x, x) - a * a; return sqrt(.5 * (b + sqrt(b * b + 4. * a * a * x.z * x.z))); }
 fn cumE(r: f32) -> f32 { let x = clamp(r, 3., 13.); return (-13.5 / (x * x) + 18.706 * pow(x, -2.5) + .3) / .0567; }
 // Thin, opaque disk in the equatorial plane. q = crossing point (local x, y), gx/gy = its screen derivatives,
@@ -453,8 +454,24 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
   let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * (.92 + .16 * hot) * g;
   return vec4f(bb(T) * em * g * g * g * g * 3. * al, al);
 }
-@fragment fn fs(v: VO) -> @location(0) vec4f {
-  let ndc = vec2f(v.uv.x * 2. - 1., 1. - v.uv.y * 2.);
+// The same disk without its texture: used for images of the disk too thin to resolve.
+fn ring(r: f32, lz: f32, es: f32) -> vec4f {
+  let a = u.ksF.w; let rin = u.ksR.w;
+  if (r <= rin || r >= ROUT) { return vec4f(0.); }
+  let rc = clamp(r, rin * 1.05, 12.);
+  let om = .70710678 / (pow(rc, 1.5) + a * .70710678);
+  let ut = inverseSqrt(max(1. - om * om * (rc * rc + a * a) - (1. - a * om) * (1. - a * om) / rc, 1e-3));
+  let g = es / (ut * (1. - om * lz));
+  let fx = ptf(r);
+  let edge = 1. - smoothstep(ROUT * .5, ROUT, r);
+  let al = clamp(edge * 1.6 * smoothstep(rin, rin * 1.03, r), 0., 1.);
+  let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * g;
+  return vec4f(min(bb(T) * fx * edge * g * g * g * g * 3. * al, vec3f(6.)), al);
+}
+// What one light path meets: up to two crossings of the disk (point, radius, photon angular momentum),
+// the jet glow gathered before, between and after them, how it ended, and its final direction.
+struct Mr { nh: i32, st: i32, q0: vec2f, q1: vec2f, r0: f32, r1: f32, l0: f32, l1: f32, j0: vec3f, j1: vec3f, j2: vec3f, vd: vec3f, es: f32 }
+fn march(ndc: vec2f) -> Mr {
   let a = u.ksF.w; let rh = u.ksU.w;
   let tx = ndc.x * length(u.camR); let ty = ndc.y * length(u.camU);
   let n = inverseSqrt(1. + tx * tx + ty * ty);
@@ -470,7 +487,7 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
   var hq0 = vec2f(0.); var hq1 = vec2f(0.); var hr0 = 0.; var hr1 = 0.; var hl0 = 0.; var hl1 = 0.;
   var nh = 0; var st = 0; // st: 0 flying, 1 escaped, 2 captured, 3 stopped at opaque disk
   var j0 = vec3f(0.); var j1 = vec3f(0.); var j2 = vec3f(0.);
-  var vd = vec3f(0.); var jt = 0.;
+  var vd = vec3f(0.);
   for (var i = 0; i < 120 && st == 0; i++) {
     let k1 = deriv(x, p, a);
     let h = -max(.03, (.2 + .3 * smoothstep(7., 22., k1.r)) * (k1.r - .9 * rh));
@@ -483,14 +500,12 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
     // jet: glow summed where this stretch of the path passes the spin axis
     let dv = x1 - x; let dd = dot(dv.xy, dv.xy);
     let t = -dot(x.xy, dv.xy) / max(dd, 1e-9);
-    let near = (t >= 0. && t < 1.) || (t < 0. && jt >= 1.);
-    jt = t;
-    let c = x + clamp(t, 0., 1.) * dv;
+    let c = x + clamp(t, 0., 1.) * dv; let cm = x + t * dv;
     let rr = length(c); let R = rr * min(.035 + .019 * rr, .16);
-    let d2 = dot(c.xy, c.xy) / (R * R);
-    if (d2 < 6. && rr > 1.2) {
+    let d2 = dot(cm.xy, cm.xy) / (R * R);
+    if (dot(c.xy, c.xy) < 6. * R * R && rr > 1.2) {
       let ln = length(dv); let sa = sqrt(dd) / ln;
-      let wI = select(0., min(3. * ln, 1.77 * R / max(sa, .05)), near);
+      let k = sa / R; let wI = select(ln * exp(d2 - dot(x.xy + .5 * dv.xy, x.xy + .5 * dv.xy) / (R * R)), .8862 / k * (erf((1. - t) * ln * k) - erf(-t * ln * k)), k * ln > 1e-3);
       // structure is read at two points along the chord through the jet, so it varies across it as well as along it
       let lr = log(rr); let sg = sign(c.z); let off = dv * (.6 * R / max(sqrt(dd), 1e-4));
       let ca = c - off; let cb = c + off;
@@ -514,22 +529,42 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
       if (rq > u.ksR.w * .85 && rq < ROUT * 2.5) {
         if (nh == 0) { hq0 = q; hr0 = rq; hl0 = q.x * pm.y - q.y * pm.x; } else { hq1 = q; hr1 = rq; hl1 = q.x * pm.y - q.y * pm.x; }
         nh++;
-        if (rq > u.ksR.w * 1.05 && rq < 6.5) { st = 3; }
+        if (rq > u.ksR.w * 1.05 && rq < 9.) { st = 3; }
       }
     }
     x = x1; p = p1;
     let rn = kr(x, a);
     if (rn < rh + .05) { st = 2; } else if (rn > resc && rn > k1.r) { st = 1; }
   }
-  let dir = normalize(vd).yzx;
+  return Mr(nh, st, hq0, hq1, hr0, hr1, hl0, hl1, j0, j1, j2, vd, es);
+}
+@fragment fn fs(v: VO) -> @location(0) vec4f {
+  let ndc = vec2f(v.uv.x * 2. - 1., 1. - v.uv.y * 2.);
+  let sx = dpdx(ndc); let sy = dpdy(ndc);
+  let m = march(ndc);
+  let dir = normalize(m.vd).yzx;
   let dirx = dpdx(dir); let diry = dpdy(dir);
-  let g0x = dpdx(hq0); let g0y = dpdy(hq0); let g1x = dpdx(hq1); let g1y = dpdy(hq1);
-  var col = j0; var T = 1.;
-  if (nh > 0) { let h = disk(hq0, g0x, g0y, hr0, hl0, es); col += h.rgb; T *= 1. - h.a; }
-  col += T * j1;
-  if (nh > 1 && T > .015) { let h = disk(hq1, g1x, g1y, hr1, hl1, es); col += T * h.rgb; T *= 1. - h.a; }
-  col += T * j2;
-  if (st == 1 && T > .015) {
+  let g0x = dpdx(m.q0); let g0y = dpdy(m.q0); let g1x = dpdx(m.q1); let g1y = dpdy(m.q1);
+  let kind = f32(m.st == 2); // the rim of the shadow; thin later images are caught by the test below
+  let rim = abs(dpdx(kind)) + abs(dpdy(kind)) > 0.;
+  var col = m.j0; var T = 1.;
+  if (m.nh > 0) { let h = disk(m.q0, g0x, g0y, m.r0, m.l0, m.es); col += h.rgb; T *= 1. - h.a; }
+  col += T * m.j1;
+  let thin = m.nh > 1 && length(vec2f(dot(m.q1, g1x), dot(m.q1, g1y))) > .25 * m.r1;
+  if (rim || thin) {
+    // Where neighbouring pixels see different things (the photon ring, the rim of the shadow), the later,
+    // thin image of the disk is averaged over four points inside the pixel so that it cannot break into dots.
+    var off = array<vec2f, 4>(vec2f(0.), vec2f(-.38, .16), vec2f(.16, .4), vec2f(.36, -.3));
+    var acc = vec4f(0.);
+    for (var i = 0; i < 4; i++) {
+      var s = m;
+      if (i > 0) { s = march(ndc + off[i].x * sx + off[i].y * sy); }
+      if (s.nh > 1) { let t0 = 1. - ring(s.r0, s.l0, s.es).a; let h = ring(s.r1, s.l1, s.es); acc += vec4f(h.rgb * t0, h.a); }
+    }
+    col += acc.rgb * .25; T *= 1. - acc.a * .25;
+  } else if (m.nh > 1 && T > .015) { let h = disk(m.q1, g1x, g1y, m.r1, m.l1, m.es); col += T * h.rgb; T *= 1. - h.a; }
+  col += T * m.j2;
+  if (m.st == 1 && T > .015) {
     let sk = textureSampleGrad(sky, sA, dir, dirx, diry).rgb;
     let A = dot(dirx, dirx); let B = dot(dirx, diry); let C = dot(diry, diry);
     let det = max(A * C - B * B, 1e-30);
