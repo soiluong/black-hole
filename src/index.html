@@ -977,7 +977,7 @@ const S = new Float64Array(48);
 const PX = 0, PY = 1, PZ = 2, YAW = 3, PIT = 4, VX = 5, VY = 6, VZ = 7, TSIM = 8, LAST = 9, AUTO = 10, OAZ = 11, OEL = 12,
   PAUSE = 13, LABEL = 14, LUTU = 15, LOCK = 16, DRAG = 17, MOVED = 18, LX = 19, LY = 20, PINCH = 21, FRAME = 22, EXPO = 23,
   T0X = 24, T0Y = 25, T1X = 26, T1Y = 27, T0 = 28, T1 = 29, VIEW = 30, BLOOM = 31, ZOOM = 32,
-  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44;
+  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44, WS = 45;
 const keys = new Uint8Array(8);
 const KM = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2, KeyD: 3, ArrowRight: 3, KeyE: 4, Space: 4, KeyQ: 5, ShiftLeft: 6, ShiftRight: 6 };
 S[EXPO] = +Q.get('exp') || 1; S[BLOOM] = Q.has('bloom') ? +Q.get('bloom') : .06; S[PAL] = +(Q.get('palette') === 'warm'); S[AUTO] = 1; S[T0] = S[T1] = -1; S[LUTU] = -1; S[RSC] = +Q.get('scale') || 1; S[HOLD] = 480;
@@ -1149,18 +1149,19 @@ function frame(now) {
 function govern(ms) {
   if (FIXED) return;
   if (ms > 100 || ms <= 0) { S[WN] = -30; return }
-  if (S[WN] < 0) { S[WN]++; S[WM] = S[C1] = S[C2] = 0; return }
+  if (S[WN] < 0) { S[WN]++; S[WM] = S[C1] = S[C2] = S[WS] = 0; return }
   // Browsers round frame times (Safari to 1 ms), so the display's rate is read from how many frames
   // arrive at a 120 or 90 Hz spacing, never from a single short frame.
   if (ms < 9.7) S[C1]++; else if (ms < 12.7) S[C2]++;
   const late = S[RI] > 0 && ms > S[RI] * 1.5 + .6;
-  S[WN]++; if (late) { S[WM]++; S[CLEAN] = 0 } else S[CLEAN]++;
+  S[WN]++; S[WS] += ms; if (late) { S[WM]++; S[CLEAN] = 0 } else S[CLEAN]++;
   if (S[WN] >= 90) {
     const ri = KERR ? 16.67 : S[C1] > 18 ? 8.34 : S[C1] + S[C2] > 18 ? 11.12 : 16.67;
     if (!S[RI] || ri < S[RI]) S[RI] = ri;
-    else if (S[WM] > 8 && S[RSC] > .5) { S[RSC] = Math.max(.5, S[RSC] - .1); S[HOLD] = Math.min(S[HOLD] * 2, 7200); S[CLEAN] = 0; S[WN] = -20 }
+    // too slow: many late frames, or every frame a little over the interval (which drops every few frames)
+    else if ((S[WM] > 8 || S[WS] > 90 * S[RI] * 1.04) && S[RSC] > .5) { S[RSC] = Math.max(.5, S[RSC] - .1); S[HOLD] = Math.min(Math.max(S[HOLD] * 2, 1800), 14400); S[CLEAN] = 0; S[WN] = -20 }
     if (S[WN] > 0) S[WN] = 0;
-    S[WM] = S[C1] = S[C2] = 0;
+    S[WM] = S[C1] = S[C2] = S[WS] = 0;
   }
   if (S[RSC] < 1 && S[CLEAN] > S[HOLD]) { S[RSC] = Math.min(1, S[RSC] + .1); S[CLEAN] = 0; S[WN] = -20 }
 }

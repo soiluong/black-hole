@@ -83,4 +83,4 @@ Bibliographic details were checked against Crossref, arXiv, INSPIRE and Open Lib
 
 ## Status
 
-Work in progress. Measured on an M4 Pro at 3456×2234 in Safari, the spinning version ran at roughly 68–96 frames a second; it has not been timed on other hardware. The current build has not been re-timed. Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.
+Work in progress. Measured on an M4 Pro at 3456×2234 in Safari: at full resolution the spinning version needs about 17 ms of GPU time a frame, just over the 16.7 ms that 60 frames a second allows, so the page settles at 90% resolution (about 14.6 ms GPU; frame time average 15.9 ms, 99th percentile 20 ms, with one hitch of about 100 ms early in the run). It has not been timed on other hardware. Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.
