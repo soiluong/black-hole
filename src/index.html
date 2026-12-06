@@ -410,6 +410,34 @@ fn ptf(r: f32) -> f32 {
 fn erf(x: f32) -> f32 { let t = x * x; return sign(x) * sqrt(1. - exp(-t * (1.2732 + .147 * t) / (1. + .147 * t))); }
 fn kr(x: vec3f, a: f32) -> f32 { let b = dot(x, x) - a * a; return sqrt(.5 * (b + sqrt(b * b + 4. * a * a * x.z * x.z))); }
 fn cumE(r: f32) -> f32 { let x = clamp(r, 3., 13.); return (-13.5 / (x * x) + 18.706 * pow(x, -2.5) + .3) / .0567; }
+// The disk's structure: thin lanes of gas, N per unit of log radius, wound as gentle trailing spirals (p lanes
+// start per turn). Each lane carries its own clumps along its length, turns at the orbital rate of the radius
+// it is at, and drifts slowly inward. Because every lane is a function of position along itself only, streaks
+// follow the flow and can never cross; because a lane's turn angle depends only on where it is now, nothing
+// winds up and nothing needs resetting.
+// th = azimuth, lr = log r, dth / dlr = their screen derivatives.
+const VLR = .02; // inward drift, in log-radius per second
+fn lanes(th: f32, lr: f32, dth: vec2f, dlr: vec2f, N: f32, m: f32, p: f32) -> f32 {
+  let w = th * p / TAU;
+  let D = u.time * (VLR * N);
+  let L = lr * N - w + D - .5;
+  let n0 = floor(L); let t = smoothstep(.2, .8, L - n0);
+  var acc = 0.;
+  for (var i = 0; i < 2; i++) {
+    let n = n0 + f32(i);
+    let id = n - p * floor(n / p); // the same spiral lane keeps its identity turn after turn
+    let h = hf(vec3u(u32(id), u32(N), 7u));
+    let rc = exp((n + .5 + w - D) / N);
+    // turn angle = integral of the orbital rate over the lane's inward journey = Omega(now) / (1.5 VLR)
+    let a = th + (TS * .70710678 / (1.5 * VLR)) * pow(rc, -1.5) + TAU * h.x;
+    let g = m / TAU;
+    let v = textureSampleGrad(noi, sA, vec2f(a * g, h.y), vec2f(dth.x * g, 0.), vec2f(dth.y * g, 0.)).z;
+    acc += (.6 + .8 * h.z) * clamp(v * 1.7 - .35, 0., 1.) * select(1. - t, t, i == 1);
+  }
+  // lanes thinner than a pixel fade to their average
+  let fp = length(dlr * N - dth * (p / TAU));
+  return mix(.5, acc, smoothstep(0., 1., .5 / (fp + 1e-6) - .2));
+}
 // Thin, opaque disk in the equatorial plane. q = crossing point (local x, y), gx/gy = its screen derivatives,
 // r = Boyer-Lindquist radius, lz = the photon's angular momentum, es = energy scale at the camera.
 fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
@@ -431,17 +459,16 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
     let iq = 1. / dot(q, q);
     let drx = dot(q, gx) / r; let dry = dot(q, gy) / r;
     let dtx = (q.y * gx.x - q.x * gx.y) * iq; let dty = (q.y * gy.x - q.x * gy.y) * iq;
-    let w = om * TS; let dw = -1.5 * w * sqrt(r) / (pow(r, 1.5) + a * .70710678);
     let lr = log(r);
-    let n1 = dtex(th + w * u.ph.x, lr, vec2f(dtx + dw * u.ph.x * drx, drx / r), vec2f(dty + dw * u.ph.x * dry, dry / r), u.ph2.x);
-    let n2 = dtex(th + w * u.ph.y, lr, vec2f(dtx + dw * u.ph.y * drx, drx / r), vec2f(dty + dw * u.ph.y * dry, dry / r), u.ph2.y);
-    let nn = (n1 * u.ph.z + n2 * u.ph.w - .5) / sqrt(u.ph.z * u.ph.z + u.ph.w * u.ph.w) + .5;
+    let dth = vec2f(dtx, dty); let dlr = vec2f(drx, dry) / r;
+    let s1 = lanes(th, lr, dth, dlr, 12., 2., 3.); let s2 = lanes(th, lr, dth, dlr, 46., 5., 9.); let s3 = lanes(th, lr, dth, dlr, 150., 11., 29.);
+    let nn = vec3f(s1 * .3 + s2 * .36 + s3 * .34, s1, s2);
     let edge = 1. - smoothstep(ROUT * .5, ROUT, r + (nn.y - .5));
     let arm = .5 + .5 * cos(2. * (th + u.misc2.x) - 5. * lr);
-    let dens = smoothstep(.2, .8, nn.x * 1.9 - .45 + (nn.z - .5) * .06 + (nn.y - .5) * .06 + (arm - .5) * .25);
+    let dens = clamp(nn.x * 1.7 - .35 + (arm - .5) * .2, 0., 1.);
     hot = dens;
     em = fx * edge * (.65 + .7 * dens) * (.85 + .3 * nn.y);
-    al = clamp(edge * 1.6 * smoothstep(rin, rin * 1.03, r) * mix(1., .7 + .3 * dens, smoothstep(11., 14.5, r)), 0., 1.);
+    al = clamp(edge * 3. * smoothstep(rin, rin * 1.03, r), 0., 1.);
   }
   if (fl > 0.) {
     let k = 3. / rin; let lo = (r - .5 * wr) * k; let hi = (r + .5 * wr) * k; let w2 = clamp(hi - lo, 1e-3, 24.);
@@ -464,9 +491,9 @@ fn ring(r: f32, lz: f32, es: f32) -> vec4f {
   let g = es / (ut * (1. - om * lz));
   let fx = ptf(r);
   let edge = 1. - smoothstep(ROUT * .5, ROUT, r);
-  let al = clamp(edge * 1.6 * smoothstep(rin, rin * 1.03, r), 0., 1.);
+  let al = clamp(edge * 3. * smoothstep(rin, rin * 1.03, r), 0., 1.);
   let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * g;
-  return vec4f(min(bb(T) * fx * edge * g * g * g * g * 1.8 * al, vec3f(1.5)), al);
+  return vec4f(min(bb(T) * fx * edge * g * g * g * g * 1.8 * al, vec3f(1.5)) * smoothstep(1500., 2600., T), al);
 }
 // What one light path meets: up to two crossings of the disk (point, radius, photon angular momentum),
 // the jet glow gathered before, between and after them, how it ended, and its final direction.
@@ -550,18 +577,19 @@ fn march(ndc: vec2f) -> Mr {
   var col = m.j0; var T = 1.;
   if (m.nh > 0) { let h = disk(m.q0, g0x, g0y, m.r0, m.l0, m.es); col += h.rgb; T *= 1. - h.a; }
   col += T * m.j1;
-  let thin = m.nh > 1 && length(vec2f(dot(m.q1, g1x), dot(m.q1, g1y))) > .25 * m.r1;
+  let thin = m.nh > 1 && length(vec2f(dot(m.q1, g1x), dot(m.q1, g1y))) > .12 * m.r1;
   if (rim || thin) {
     // Where neighbouring pixels see different things (the photon ring, the rim of the shadow), the later,
     // thin image of the disk is averaged over four points inside the pixel so that it cannot break into dots.
-    var off = array<vec2f, 4>(vec2f(0.), vec2f(-.38, .16), vec2f(.16, .4), vec2f(.36, -.3));
+    var off = array<vec2f, 8>(vec2f(0.), vec2f(-.38, .16), vec2f(.16, .4), vec2f(.36, -.3), vec2f(-.14, -.42), vec2f(.44, .1), vec2f(-.44, -.12), vec2f(-.1, .12));
+    let ns = 8;
     var acc = vec4f(0.);
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < ns; i++) {
       var s = m;
       if (i > 0) { s = march(ndc + off[i].x * sx + off[i].y * sy); }
       if (s.nh > 1) { let t0 = 1. - ring(s.r0, s.l0, s.es).a; let h = ring(s.r1, s.l1, s.es); acc += vec4f(h.rgb * t0, h.a); }
     }
-    col += acc.rgb * .25; T *= 1. - acc.a * .25;
+    col += acc.rgb / f32(ns); T *= 1. - acc.a / f32(ns);
   } else if (m.nh > 1 && T > .015) { let h = disk(m.q1, g1x, g1y, m.r1, m.l1, m.es); col += T * h.rgb; T *= 1. - h.a; }
   col += T * m.j2;
   if (m.st == 1 && T > .015) {
