@@ -61,6 +61,8 @@ struct U {
   ksR: vec4f,
   ksU: vec4f,
   ksL: vec4f,
+  kp0: vec4f,
+  kp1: vec4f,
 }
 const PI = 3.14159265359;
 const TAU = 6.28318530718;
@@ -106,6 +108,7 @@ fn starLayer(d: vec3f, dx: vec3f, dy: vec3f, m: vec4f, G: f32, seed: u32, dens: 
 
 const LUT = COMMON + /*wgsl*/`
 // Photon orbits around a Schwarzschild hole (r_s = 1), one row per ray angle at the camera.
+// Orbit equation: Darwin (1959), Proc. R. Soc. A 249, 180. Precomputed-table idea: Bruneton (2020), arXiv:2010.08735.
 // w = 1/r - 2/3, v = dw/dphi:  v' = w + 1.5 w^2,  v^2 = w^2 (1 + w) + D  (D = 0 is the critical orbit).
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var tA: texture_storage_2d<rgba32float, write>;
@@ -361,6 +364,14 @@ fn rAt(fam: f32, t: f32, pk: f32, esc: bool) -> f32 {
 
 // Spinning (Kerr) black hole: every pixel's light path is integrated on its own, in Kerr-Schild
 // coordinates (regular at the horizon). Units r_s = 1 (M = 1/2); spin axis = local z = world y.
+//
+// References (full list in README.md):
+//  - Metric: Kerr (1963), Phys. Rev. Lett. 11, 237. The Cartesian Kerr-Schild form used here,
+//    g = eta + f l l with f = 2 M r^3 / (r^4 + a^2 z^2), is from Visser (2007), arXiv:0706.0622,
+//    section "Kerr-Schild 'Cartesian' coordinates".
+//  - Innermost stable orbit and photon orbit radii: Bardeen, Press & Teukolsky (1972), ApJ 178, 347.
+//  - Disk flux: Page & Thorne (1974), ApJ 191, 499; Novikov & Thorne (1973), in Black Holes (Les Houches).
+//  - Shadow outline used to test this code (tools/verify.mjs): Bardeen (1973), in Black Holes (Les Houches).
 const KERR_SRC = COMMON + STARS + DLIB + /*wgsl*/`
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(3) var sky: texture_cube<f32>;
@@ -369,7 +380,8 @@ const KERR_SRC = COMMON + STARS + DLIB + /*wgsl*/`
 const ROUT = 15.;
 const TS = 5.;
 struct D { dx: vec3f, dp: vec3f, r: f32 }
-// Hamilton's equations for a photon with p_t = -1:  H = (-1 + p.p - f (1 + l.p)^2) / 2
+// Hamilton's equations for a photon with p_t = -1:  H = (-1 + p.p - f (1 + l.p)^2) / 2,
+// from the inverse metric g^ab = eta^ab - f l^a l^b (Visser 2007). r is the Boyer-Lindquist radius.
 fn deriv(x: vec3f, p: vec3f, a: f32) -> D {
   let a2 = a * a; let z2 = x.z * x.z;
   let b = dot(x, x) - a2;
@@ -386,6 +398,15 @@ fn deriv(x: vec3f, p: vec3f, a: f32) -> D {
   let gl = c * gr + vec3f((r * p.x - a * p.y) / S, (a * p.x + r * p.y) / S, p.z / r);
   return D(p - f * L * l, .5 * gf * L * L + f * L * gl, r);
 }
+// Time-averaged flux from a thin relativistic disk, F = Mdot f / (4 pi r), normalised to its peak.
+// Page & Thorne (1974), ApJ 191, 499 (their eq. 15n); written out in Li (2002), Phys. Rev. D 65, 084047, appendix A.
+// kp0 = (x0, x1, x2, x3), kp1 = (c1, c2, c3, 1 / peak); x = sqrt(r / M), and M = 1/2 here.
+fn ptf(r: f32) -> f32 {
+  let sp = 2. * u.ksF.w; let x = sqrt(2. * r); let k = u.kp0;
+  let br = x - k.x - 1.5 * sp * log(x / k.x) - u.kp1.x * log((x - k.y) / (k.x - k.y))
+    - u.kp1.y * log((x - k.z) / (k.x - k.z)) - u.kp1.z * log((x - k.w) / (k.x - k.w));
+  return max(1.5 * br / (x * x * (x * x * x - 3. * x + 2. * sp) * 2. * r) * u.kp1.w, 0.);
+}
 fn kr(x: vec3f, a: f32) -> f32 { let b = dot(x, x) - a * a; return sqrt(.5 * (b + sqrt(b * b + 4. * a * a * x.z * x.z))); }
 fn cumE(r: f32) -> f32 { let x = clamp(r, 3., 13.); return (-13.5 / (x * x) + 18.706 * pow(x, -2.5) + .3) / .0567; }
 // Thin, opaque disk in the equatorial plane. q = crossing point (local x, y), gx/gy = its screen derivatives,
@@ -397,12 +418,13 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
   let inside = r > rin && r < ROUT;
   if (!inside && fl <= 0.) { return vec4f(0.); }
   let rc = clamp(r, rin * 1.05, 12.);
-  // orbital motion of the gas (prograde circular orbit) and the photon's energy as the gas sees it
+  // orbital motion of the gas (prograde circular orbit, Omega = sqrt(M) / (r^1.5 + a sqrt(M)); Bardeen, Press &
+  // Teukolsky 1972) and the photon's energy as the gas sees it
   let om = .70710678 / (pow(rc, 1.5) + a * .70710678);
   let ut = inverseSqrt(max(1. - om * om * (rc * rc + a * a) - (1. - a * om) * (1. - a * om) / rc, 1e-3));
   let g = es / (ut * (1. - om * lz));
   var em = 0.; var al = 0.; var hot = .5;
-  let x = rin / rc;
+  let fx = ptf(clamp(r, rin, 40.));
   if (inside && fl < 1.) {
     let th = atan2(q.x, q.y);
     let iq = 1. / dot(q, q);
@@ -417,8 +439,7 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
     let arm = .5 + .5 * cos(2. * (th + u.misc2.x) - 5. * lr + 5. * (nn.y - .5));
     let dens = smoothstep(.25, .75, nn.x * 1.9 - .45 + (nn.z - .5) * .5 + (nn.y - .5) * .14 + (arm - .5) * .2);
     hot = dens;
-    // standard thin-disk flux: zero at the innermost stable orbit, peak a little outside it
-    em = x * x * x * (1. - sqrt(x)) / .0567 * edge * (.5 + dens) * (.7 + .6 * nn.y);
+    em = fx * edge * (.5 + dens) * (.7 + .6 * nn.y);
     al = clamp(edge * 1.6 * smoothstep(rin, rin * 1.03, r) * mix(1., .7 + .3 * dens, smoothstep(11., 14.5, r)), 0., 1.);
   }
   if (fl > 0.) {
@@ -428,9 +449,8 @@ fn disk(q: vec2f, gx: vec2f, gy: vec2f, r: f32, lz: f32, es: f32) -> vec4f {
   }
   // blackbody: temperature follows flux^(1/4), shifted by g; brightness by g^4. (Real disks are far hotter;
   // the temperature scale is remapped into the visible range.)
-  let fx = max(x * x * x * (1. - sqrt(x)) / .0567, 1e-4);
   // u.misc2.w = 1: the optional warm palette, which stretches the range so the rim cools to deep red (not physical)
-  let T = mix(7000. * pow(fx, .25), 900. + 5600. * pow(fx, .55), u.misc2.w) * (.92 + .16 * hot) * g;
+  let T = mix(7000. * pow(max(fx, 1e-4), .25), 900. + 5600. * pow(max(fx, 1e-4), .55), u.misc2.w) * (.92 + .16 * hot) * g;
   return vec4f(bb(T) * em * g * g * g * g * 3. * al, al);
 }
 @fragment fn fs(v: VO) -> @location(0) vec4f {
@@ -722,7 +742,7 @@ const TU = GPUTextureUsage, BU = GPUBufferUsage;
 const sL = dev.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 const sA = dev.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 4 });
 
-const UB = new Float32Array(56);
+const UB = new Float32Array(64);
 const ubuf = dev.createBuffer({ size: UB.byteLength, usage: BU.UNIFORM | BU.COPY_DST });
 
 // draw one fullscreen pass right now (start-up only)
@@ -794,7 +814,8 @@ const sceneBG = dev.createBindGroup({ layout: sceneBGL, entries: [
   { binding: 5, resource: sL }, { binding: 6, resource: sA }] });
 const down0Pipe = fsPipe(postM, 'down0', 'rgba16float', texPL), downPipe = fsPipe(postM, 'down', 'rgba16float', texPL);
 const upPipe = fsPipe(postM, 'up', 'rgba16float', texPL, { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } });
-const SPIN = Q.has('spin') ? Math.max(0, Math.min(.998, +Q.get('spin'))) : .9, KERR = !Q.has('fast') && !coarse;
+// spin is limited to 0.9: tools/verify.mjs shows the shadow edge going wrong above that with this step scheme
+const SPIN = Q.has('spin') ? Math.max(0, Math.min(.9, +Q.get('spin'))) : .9, KERR = !Q.has('fast') && !coarse;
 const kerrPipe = KERR ? fsPipe(mod(KERR_SRC), 'fs', 'rgba16float', dev.createPipelineLayout({ bindGroupLayouts: [sceneBGL] })) : null;
 const finalBGL = dev.createBindGroupLayout({ entries: [
   { binding: 0, visibility: 2, buffer: {} }, { binding: 1, visibility: 2, texture: {} },
@@ -853,10 +874,22 @@ const keys = new Uint8Array(8);
 const KM = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2, KeyD: 3, ArrowRight: 3, KeyE: 4, Space: 4, KeyQ: 5, ShiftLeft: 6, ShiftRight: 6 };
 S[EXPO] = +Q.get('exp') || 1; S[BLOOM] = Q.has('bloom') ? +Q.get('bloom') : .06; S[PAL] = +(Q.get('palette') === 'warm'); S[AUTO] = 1; S[T0] = S[T1] = -1; S[LUTU] = -1; S[RSC] = +Q.get('scale') || 1; S[HOLD] = 480;
 const RMIN = KERR ? 2.2 : 1.6, RMAX = 400;
-// spin a = a* M (M = 1/2), horizon radius and innermost stable prograde orbit
+// spin a = a* M (M = 1/2), horizon radius and innermost stable prograde orbit (Bardeen, Press & Teukolsky 1972)
 const KA = SPIN * .5, KRH = .5 * (1 + Math.sqrt(1 - SPIN * SPIN));
 const KZ1 = 1 + Math.cbrt(1 - SPIN * SPIN) * (Math.cbrt(1 + SPIN) + Math.cbrt(1 - SPIN)), KZ2 = Math.sqrt(3 * SPIN * SPIN + KZ1 * KZ1);
 const KRIN = .5 * (3 + KZ2 - Math.sqrt((3 - KZ1) * (3 + KZ1 + 2 * KZ2)));
+// constants of the Page-Thorne flux function for this spin, and its peak value (found by a scan)
+const PTK = (() => {
+  const s = Math.max(SPIN, 1e-4), x0 = Math.sqrt(2 * KRIN), c = Math.acos(s);
+  const x1 = 2 * Math.cos(c / 3 - Math.PI / 3), x2 = 2 * Math.cos(c / 3 + Math.PI / 3), x3 = -2 * Math.cos(c / 3);
+  const k = [3 * (x1 - s) ** 2 / (x1 * (x1 - x2) * (x1 - x3)), 3 * (x2 - s) ** 2 / (x2 * (x2 - x1) * (x2 - x3)), 3 * (x3 - s) ** 2 / (x3 * (x3 - x1) * (x3 - x2))];
+  let pk = 0;
+  for (let r = KRIN * 1.001; r < KRIN * 4; r += KRIN * .002) {
+    const x = Math.sqrt(2 * r);
+    pk = Math.max(pk, 1.5 * (x - x0 - 1.5 * s * Math.log(x / x0) - k[0] * Math.log((x - x1) / (x0 - x1)) - k[1] * Math.log((x - x2) / (x0 - x2)) - k[2] * Math.log((x - x3) / (x0 - x3))) / (x * x * (x ** 3 - 3 * x + 2 * s) * 2 * r));
+  }
+  return [x0, x1, x2, x3, k[0], k[1], k[2], 1 / pk];
+})();
 const TT = new Float64Array(24);
 // metric product of two 4-vectors stored in TT at i and j (Kerr-Schild: eta + f l l)
 const gd = (i, j) => -TT[i] * TT[j] + TT[i + 1] * TT[j + 1] + TT[i + 2] * TT[j + 2] + TT[i + 3] * TT[j + 3]
@@ -961,6 +994,7 @@ function render() {
     UB[48] = TT[13] * ty; UB[49] = TT[14] * ty; UB[50] = TT[15] * ty; UB[51] = KRH;
     UB[52] = TT[21]; UB[53] = TT[22]; UB[54] = TT[23]; UB[55] = TT[20];
     UB[7] = KRH * u0; UB[11] = -9;
+    for (let i = 0; i < 8; i++) UB[56 + i] = PTK[i];
   }
   UB[32] = (S[TSIM] * .05) % (2 * Math.PI); UB[33] = S[BLOOM]; UB[34] = 1 / LV; UB[35] = S[PAL];
   dev.queue.writeBuffer(ubuf, 0, UB);
