@@ -977,7 +977,7 @@ const S = new Float64Array(48);
 const PX = 0, PY = 1, PZ = 2, YAW = 3, PIT = 4, VX = 5, VY = 6, VZ = 7, TSIM = 8, LAST = 9, AUTO = 10, OAZ = 11, OEL = 12,
   PAUSE = 13, LABEL = 14, LUTU = 15, LOCK = 16, DRAG = 17, MOVED = 18, LX = 19, LY = 20, PINCH = 21, FRAME = 22, EXPO = 23,
   T0X = 24, T0Y = 25, T1X = 26, T1Y = 27, T0 = 28, T1 = 29, VIEW = 30, BLOOM = 31, ZOOM = 32,
-  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44, WS = 45;
+  RSC = 33, VW = 34, VH = 35, RI = 36, WN = 37, WM = 38, CLEAN = 39, HOLD = 40, ROLL = 41, C1 = 42, C2 = 43, PAL = 44, WS = 45, GT0 = 46, GMS = 47;
 const keys = new Uint8Array(8);
 const KM = { KeyW: 0, ArrowUp: 0, KeyS: 1, ArrowDown: 1, KeyA: 2, ArrowLeft: 2, KeyD: 3, ArrowRight: 3, KeyE: 4, Space: 4, KeyQ: 5, ShiftLeft: 6, ShiftRight: 6 };
 S[EXPO] = +Q.get('exp') || 1; S[BLOOM] = Q.has('bloom') ? +Q.get('bloom') : .06; S[PAL] = +(Q.get('palette') === 'warm'); S[AUTO] = 1; S[T0] = S[T1] = -1; S[LUTU] = -1; S[RSC] = +Q.get('scale') || 1; S[HOLD] = 480;
@@ -1127,8 +1127,13 @@ function render() {
     enc.resolveQuerySet(qs, 0, 4, qres, 0);
     enc.copyBufferToBuffer(qres, 0, qb, 0, 32);
   }
+  // GPU time without timestamp queries: a 4-byte copy rides behind every sixth frame, and the time until it
+  // can be read back is how long the GPU took over the frame
+  const gp = !FIXED && !gpBusy && S[FRAME] % 6 == 0;
+  if (gp) enc.copyBufferToBuffer(gpSrc, 0, gpDst, 0, 4);
   subs[0] = enc.finish();
   dev.queue.submit(subs);
+  if (gp) { gpBusy = 1; S[GT0] = performance.now(); gpDst.mapAsync(GPUMapMode.READ).then(gpDone, gpDone); }
   if (qb) qb.mapAsync(GPUMapMode.READ).then(() => {
     const t = new BigInt64Array(qb.getMappedRange());
     if (gN < PN) { pGpu[gN] = Number(t[3] - t[0]) * 1e-6; pScene[gN++] = Number(t[1] - t[0]) * 1e-6; }
@@ -1144,8 +1149,23 @@ function frame(now) {
   tick(raw > .1 ? .1 : raw < 0 ? 0 : raw);
   render();
 }
-// Keeps frames on the display's beat: if too many are late, draw the scene a little smaller
-// (same textures, smaller viewport, so nothing is reallocated) and try the full size again later.
+// Keeps frames on the display's beat by drawing the scene a little smaller when it has to (same textures,
+// smaller viewport, so nothing is reallocated). The GPU's measured time per frame gives the largest size
+// that fits in 90% of the display interval, since cost follows the pixel count; without a measurement it
+// falls back to counting late frames.
+const gpSrc = dev.createBuffer({ size: 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+const gpDst = dev.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+let gpBusy = 0, gpOK = 0;
+const gpDone = () => {
+  const ms = performance.now() - S[GT0];
+  try { gpDst.unmap() } catch (e) { }
+  gpBusy = 0;
+  if (ms > 150 || !S[RI]) return;
+  gpOK = 1;
+  S[GMS] = S[GMS] ? S[GMS] * .7 + ms * .3 : ms;
+  const want = Math.max(.5, Math.min(1, Math.floor(S[RSC] * Math.sqrt(S[RI] * .9 / S[GMS]) * 20) / 20));
+  if (want < S[RSC] - .01 || want > S[RSC] + .09) { S[RSC] = want; S[GMS] = 0 }
+};
 function govern(ms) {
   if (FIXED) return;
   if (ms > 100 || ms <= 0) { S[WN] = -30; return }
@@ -1159,11 +1179,11 @@ function govern(ms) {
     const ri = KERR ? 16.67 : S[C1] > 18 ? 8.34 : S[C1] + S[C2] > 18 ? 11.12 : 16.67;
     if (!S[RI] || ri < S[RI]) S[RI] = ri;
     // too slow: many late frames, or every frame a little over the interval (which drops every few frames)
-    else if ((S[WM] > 8 || S[WS] > 90 * S[RI] * 1.04) && S[RSC] > .5) { S[RSC] = Math.max(.5, S[RSC] - .1); S[HOLD] = Math.min(Math.max(S[HOLD] * 2, 1800), 14400); S[CLEAN] = 0; S[WN] = -20 }
+    else if (!gpOK && (S[WM] > 8 || S[WS] > 90 * S[RI] * 1.04) && S[RSC] > .5) { S[RSC] = Math.max(.5, S[RSC] - .1); S[HOLD] = Math.min(Math.max(S[HOLD] * 2, 1800), 14400); S[CLEAN] = 0; S[WN] = -20 }
     if (S[WN] > 0) S[WN] = 0;
     S[WM] = S[C1] = S[C2] = S[WS] = 0;
   }
-  if (S[RSC] < 1 && S[CLEAN] > S[HOLD]) { S[RSC] = Math.min(1, S[RSC] + .1); S[CLEAN] = 0; S[WN] = -20 }
+  if (!gpOK && S[RSC] < 1 && S[CLEAN] > S[HOLD]) { S[RSC] = Math.min(1, S[RSC] + .1); S[CLEAN] = 0; S[WN] = -20 }
 }
 const stat = (a, n) => {
   const s = Array.from(a.subarray(0, n)).sort((x, y) => x - y);
@@ -1171,7 +1191,7 @@ const stat = (a, n) => {
 };
 function perfReport() {
   rec = 0;
-  const i = ad.info || {}, r = { ua: navigator.userAgent, gpu: [i.vendor, i.architecture, i.description].join(' ').trim(), res: [W, H], scale: S[RSC], view: S[VIEW] + 1, frames: fN, frameMs: stat(pFrame, fN) };
+  const i = ad.info || {}, r = { ua: navigator.userAgent, gpu: [i.vendor, i.architecture, i.description].join(' ').trim(), res: [W, H], scale: S[RSC], gms: +S[GMS].toFixed(2), view: S[VIEW] + 1, frames: fN, frameMs: stat(pFrame, fN) };
   if (TSQ && gN) { r.gpuMs = stat(pGpu, gN); r.sceneMs = stat(pScene, gN); } else r.gpuMs = 'timestamp-query not available';
   if (performance.memory) r.heapBytes = [heap0, performance.memory.usedJSHeapSize];
   $('p').textContent = JSON.stringify(r, null, 1);
