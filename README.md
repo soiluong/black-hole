@@ -98,3 +98,14 @@ Work in progress. Measured on an M4 Pro at 3456×2234 in Safari on the built-in 
 The page measures the GPU's time and draws at the largest size that fits 90% of the display's interval; left to itself it settles at 95% resolution at 120 Hz in the preset views. It has not been timed on other hardware. That measurement creates one promise every sixth frame, so the page is not strictly free of per-frame allocation.
 
 Known visual issues: moiré in the disk streaks at some angles, and artifacts at the jet base.
+
+## Open questions and next steps
+
+Where the work stopped on 7 December 2026:
+
+- **Disk thickness (undecided).** The disk is an infinitely thin sheet. That was never a deliberate decision; it came from the first version and stayed when the thin-disk brightness formula [7] was adopted. The alternative is a small height growing with radius, so the disk has a visible edge and can hide its own far side, at the cost of the brightness formula no longer being exact.
+- **Other things that could be lifted now there is frame time to spare:** the camera's own motion distorting the view, and the third image of the disk.
+- **From the last visual review (round 19), not addressed:** the photon ring shows only as a crescent because the opaque disk covers the rest; the bright side of the disk clips to white; from above, the jet still narrows to a point at the centre of the shadow.
+- **Never checked:** timing on an M2 Pro, and a real iPhone.
+- **Zero-allocation rule:** the GPU-time measurement creates one promise every sixth frame. Whether to keep it is undecided.
+
